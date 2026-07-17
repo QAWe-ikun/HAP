@@ -1,0 +1,29 @@
+# Python and local environments
+**/__pycache__/
+**/.pytest_cache/
+**/*.py[cod]
+**/.venv/
+**/.env
+sage/client/key.json
+
+# Generated data
+**/logs/
+**/output/
+**/outputs/
+**/results/
+**/tmp/
+**/temp/
+
+# Model weights and training checkpoints
+hap/ckpt/
+hap/checkpoints/
+**/*.pt
+**/*.pth
+**/*.safetensors
+**/*.bin
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

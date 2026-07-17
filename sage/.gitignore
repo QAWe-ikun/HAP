@@ -1,0 +1,8 @@
+.DS_Store
+.env
+server/.env
+client/.env
+**/.venv/**
+
+__pycache__/
+*.py[cod]
