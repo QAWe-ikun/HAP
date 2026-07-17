@@ -20,6 +20,8 @@
 
 ## 数据准备
 
+本轮重新生成的数据集目标为 **100,000 个最终有效样本**。该数量包含逐步场景补全轨迹的原始样本与无碰撞位移增强样本；失败、碰撞、越界或文本不合格的候选不计入目标数量。所有增强样本必须继承源房间的 train/val/test split，以保持 room-disjoint。
+
 ### 1. 生成训练数据
 
 从 3D-FUTURE 场景 JSON 生成训练样本：
@@ -47,6 +49,7 @@ python generate_data.py \
 - `generation.heatmap_sigma`: 高斯热力图 sigma (默认 15 像素)
 - `generation.adaptive_sigma`: 是否使用物体尺寸自适应 sigma (默认 false)
 - `generation.max_object_nums`: 每个场景最多处理物体数 (默认 5)
+- `generation.trajectory.*`: 多物体逐步补全轨迹配置
 - `generation.text.*`: 文本增强配置
 - `generation.vlm.*`: VLM 描述生成配置 (见下方 [VLM 描述生成](#vlm-描述生成))
 
@@ -62,8 +65,9 @@ output/heatmap_data/
 │       │   └── obj_xxx_object.png
 │       ├── masks/                 # GT 热力图
 │       │   └── obj_xxx_mask.png
-│       └── original_images/       # 完整场景俯视图 (仅 VLM 启用时)
-│           └── obj_xxx_original.png
+│       ├── after_images/           # 当前目标加入后的下一状态
+│       │   └── obj_xxx_after.png
+│       └── original_images/        # 最终完整场景，仅用于审计/可视化
 ├── val/
 │   ├── val.json
 │   └── ...
@@ -85,7 +89,14 @@ output/heatmap_data/
     "split": "train",
     "scene_name": "scene_001",
     "text_source": "text_processor",
+    "after_image_path": "after_images/obj_xxx_after.png",
     "original_image_path": "original_images/obj_xxx_original.png",
+    "trajectory": {
+      "trajectory_id": "scene_001_trajectory_000",
+      "step_index": 0,
+      "total_steps": 5,
+      "order": "footprint_desc"
+    },
     "removed_object": {
       "jid": "abc123",
       "model_id": "abc123",
@@ -103,14 +114,16 @@ output/heatmap_data/
 |------|------|------|------|
 | `sample_id` | str | 是 | 样本唯一标识 (`obj_{jid}`) |
 | `scene_dir` | str | 是 | 场景相对路径 (`{split}/{scene_name}`) |
-| `plane_image_path` | str | 是 | 房间俯视图 (剔除目标物体) |
+| `plane_image_path` | str | 是 | 当前步骤放置目标前的房间俯视图 |
+| `after_image_path` | str | 是 | 只加入当前目标后的下一状态俯视图 |
 | `object_image_path` | str | 是 | 物体参考图 (居中渲染) |
 | `mask_path` | str | 是 | GT 高斯热力图 (灰度) |
 | `object_desc` | str | 是 | 物体描述 (TextProcessor 或 VLM 生成) |
 | `split` | str | 是 | 数据集划分 (train/val/test) |
 | `scene_name` | str | 否 | 场景名称 |
-| `text_source` | str | 是 | 描述来源: `"text_processor"` 或 `"vlm"` |
-| `original_image_path` | str | 否 | 完整场景俯视图 (仅 VLM 启用时存在) |
+| `text_source` | str | 是 | 描述来源: `"text_processor"` 或 `"vlm_api"` |
+| `original_image_path` | str | 否 | 最终完整场景俯视图，用于审计和可视化 |
+| `trajectory` | dict | 是 | 轨迹 ID、步骤序号、总步骤数和对象顺序 |
 | `removed_object` | dict | 否 | 被移除物体的 3D 元数据 (见下) |
 
 **removed_object 字段**:
@@ -130,13 +143,13 @@ output/heatmap_data/
   - 房间俯视图: `ortho_scale = span * 1.2`
   - 物体参考图: 居中于原点，使用相同 ortho_scale
 - **HeatmapGenerator**: 生成高斯 GT 热力图
-  - mask 网格约定: `heatmap[gi=X, gj=Z]`，其中 `gj=0 → z_min`
+  - mask 网格约定: `heatmap[row=Z, col=X]`，其中 `row=0 → z_min`
   - 与 `utils/placement_mask.py` 直接对齐，无需翻转
 - **TextProcessor**: 从多个元数据源加载丰富的物体描述
   - `model_info_3dfuture_assets.json`: summary
   - `model_info_3dfuture_assets_prompts.json`: 多变体描述
   - `model_info_3dfuture_assets_simple_descs.json`: 简单分类
-- **VLMClient**: 使用 Qwen3-VL 生成摆放位置描述 (可选)
+- **VLMClient**: 使用 OpenAI-compatible 千问多模态 API 生成摆放位置描述
 - **SampleSaver**: 保存图片和元数据 JSON
 
 ### 3. 测试数据生成
@@ -156,14 +169,15 @@ print(f'示例: {json.dumps(samples[0], indent=2, ensure_ascii=False)}')
 
 ## VLM 描述生成
 
-启用 VLM 后，使用 Qwen3-VL 对比 3 张图生成英文摆放请求，比 TextProcessor 的静态描述信息更丰富，并避免训练/可视化 prompt 中英文混用。
+启用 VLM 后，使用千问多模态 API 对比 3 张图生成英文摆放请求。默认固定到支持图像输入的 `qwen3.7-max-2026-06-08`，并对 train/val/test 全部处理。
 
 ### 工作流程
 
-1. 渲染完整场景俯视图 (每个场景只渲染一次)
-2. 对每个目标物体: 渲染剔除后房间 + 物体参考图
-3. 将 3 张图送入 Qwen3-VL，生成英文描述 (如 "Please place the bed against the left wall of the room...")
-4. VLM 失败时自动回退到 TextProcessor
+1. 从完整场景选择多个地面物体并同时移除，得到轨迹初态 `S0`。
+2. 按物体 XZ footprint 从大到小逐个恢复；每一步保存 `before` 和 `after=before+target`。
+3. 将 before、after 和目标参考图送入 API，要求只引用 before 中已经存在的参照物。
+4. API 返回必须以 `Please place ...` 开始且不超过 80 个词，否则自动重试；最终失败时保留 TextProcessor 描述。
+5. 描述缓存在 `vlm_desc_cache.json`，中断后重新执行不会重复调用已完成样本。
 
 ### 启用配置
 
@@ -171,16 +185,27 @@ print(f'示例: {json.dumps(samples[0], indent=2, ensure_ascii=False)}')
 generation:
   vlm:
     enabled: true
-    model_path: "/path/to/Qwen3-VL"
-    backend: "vllm"        # "vllm" (快) 或 "transformers" (回退)
-    max_tokens: 256
-    temperature: 0.7
-    cache_enabled: true    # 磁盘缓存，避免重复生成
+    backend: "api"
+    api_model: "qwen3.7-max-2026-06-08"
+    api_key_env: "DASHSCOPE_API_KEY"
+    env_file: "/mnt/e/project/HAP/sage/.env"
+    api_workers: 8
+    api_image_size: 768
+    max_tokens: 128
+    temperature: 0.2
+    cache_enabled: true
+```
+
+正式全量运行前先执行单样本 API smoke test：
+
+```bash
+python generate_data.py --config config.yaml --phase 2 \
+  --vlm-splits val --vlm-limit 1 --vlm-batch-size 1
 ```
 
 ### 向后兼容
 
-- `vlm.enabled: false` (默认): 输出与不使用 VLM 时完全一致
+- `vlm.enabled: false`: 只使用 TextProcessor 描述
 - 旧 JSON + 新代码: 新字段不存在时自动跳过 (`if key in sample`)
 - 新 JSON + 旧代码: 多余字段被忽略
 - **模型代码 (`placement_heatmap.py`) 零改动**: SigLIP text encoder 不关心文本来源

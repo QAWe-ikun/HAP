@@ -103,6 +103,7 @@ class HeatmapDataGenerator:
 
         # 每个场景最多处理的物体数
         self.max_object_nums = gen_config.get("max_object_nums", 5)
+        self.max_scenes = gen_config.get("max_scenes")
 
         trajectory_config = gen_config.get("trajectory", {})
         self.trajectory_enabled = trajectory_config.get("enabled", True)
@@ -191,6 +192,18 @@ class HeatmapDataGenerator:
             raise ValueError(f"Unsupported trajectory order: {self.trajectory_order}")
         return ordered
 
+    def _build_trajectory_scenes(self, scene, selected_objects, step_index):
+        """Build the before/after states for one autoregressive completion step."""
+        if not 0 <= step_index < len(selected_objects):
+            raise IndexError(f"trajectory step out of range: {step_index}")
+        before_scene = self._remove_objects_from_scene(
+            scene, selected_objects[step_index:]
+        )
+        after_scene = self._remove_objects_from_scene(
+            scene, selected_objects[step_index + 1:]
+        )
+        return before_scene, after_scene
+
     def _get_splits(self, n: int) -> List[str]:
         """根据比例生成划分列表"""
         n_train = int(n * self.train_ratio)
@@ -241,12 +254,9 @@ class HeatmapDataGenerator:
             if self.trajectory_enabled:
                 # Before state: previously restored objects are present; the current
                 # target and all future trajectory objects are still absent.
-                before_scene = self._remove_objects_from_scene(
-                    scene, selected_objects[step_index:]
-                )
-                # After state: add exactly the current target, leaving future objects absent.
-                after_scene = self._remove_objects_from_scene(
-                    scene, selected_objects[step_index + 1:]
+                # After state adds exactly the current target and still omits future objects.
+                before_scene, after_scene = self._build_trajectory_scenes(
+                    scene, selected_objects, step_index
                 )
             else:
                 before_scene = self._remove_object_from_scene(scene, target_obj)
@@ -359,6 +369,8 @@ class HeatmapDataGenerator:
             return
 
         random.Random(self.seed).shuffle(json_files)
+        if self.max_scenes is not None:
+            json_files = json_files[:max(0, int(self.max_scenes))]
 
         n = len(json_files)
         splits = self._get_splits(n)
@@ -410,7 +422,13 @@ class HeatmapDataGenerator:
     # Phase 2: VLM 批量描述
     # ================================================================
 
-    def run_phase2(self, vlm_batch_size: int = 256):
+    def run_phase2(
+        self,
+        vlm_batch_size: int = 256,
+        splits: Optional[List[str]] = None,
+        limit_per_split: Optional[int] = None,
+        refresh: bool = False,
+    ):
         """Phase 2: 加载 Phase 1 数据，批量 VLM 描述生成
 
         读取 {split}.json，对 text_source=="text_processor" 的样本
@@ -418,6 +436,9 @@ class HeatmapDataGenerator:
 
         Args:
             vlm_batch_size: VLM 批量推理的批次大小
+            splits: splits to process; defaults to train, val, and test
+            limit_per_split: optional smoke-test limit for each split
+            refresh: regenerate samples that already have a VLM description
         """
         if not self.use_vlm or self.vlm_client is None:
             logger.error("VLM 未启用，无法执行 Phase 2")
@@ -438,7 +459,12 @@ class HeatmapDataGenerator:
         tp_count = 0
         total_updated = 0
 
-        for split_name in ["train", "val", "test"]:
+        split_names = splits or ["train", "val", "test"]
+        invalid_splits = set(split_names) - {"train", "val", "test"}
+        if invalid_splits:
+            raise ValueError(f"Invalid VLM splits: {sorted(invalid_splits)}")
+
+        for split_name in split_names:
             json_path = self.output_dir / split_name / f"{split_name}.json"
             if not json_path.exists():
                 logger.warning(f"跳过 {split_name}: {json_path} 不存在")
@@ -450,8 +476,10 @@ class HeatmapDataGenerator:
             # 筛选需要 VLM 处理的样本
             pending = [
                 (i, s) for i, s in enumerate(samples)
-                if s.get("text_source", "text_processor") == "text_processor"
+                if refresh or s.get("text_source", "text_processor") == "text_processor"
             ]
+            if limit_per_split is not None:
+                pending = pending[:max(0, limit_per_split)]
 
             if not pending:
                 logger.info(f"{split_name}: 所有样本已有 VLM 描述，跳过")
@@ -489,7 +517,11 @@ class HeatmapDataGenerator:
                     plane_img = np.array(Image.open(plane_path).convert("RGB"))
                     object_img = np.array(Image.open(object_path).convert("RGB"))
 
-                    cache_key = f"{sample.get('scene_name', '')}_{sample['sample_id'].replace('obj_', '')}"
+                    cache_key = (
+                        f"{self.vlm_client.api_model}:"
+                        f"{sample.get('scene_name', '')}:"
+                        f"{sample['sample_id'].replace('obj_', '')}"
+                    )
 
                     vlm_items.append({
                         "cache_key": cache_key,

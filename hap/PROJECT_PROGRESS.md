@@ -158,6 +158,14 @@ for pixel in argsort(heatmap, descending=True):
 
 ## 3. 数据集现状
 
+### 下一轮数据生成目标（2026-07-17）
+
+- 目标规模：`100,000` 个最终有效训练/验证/测试样本；
+- 样本由多物体逐步场景补全轨迹和后续无碰撞位移增强共同构成；
+- train/val/test 均使用远程多模态 API 生成英文放置请求；
+- 数据划分继续保持 room-disjoint，增强样本必须继承源房间的 split，禁止跨 split 复制；
+- `100,000` 指通过图像、元数据、坐标、碰撞和文本契约检查后的有效样本数，不包含生成失败或被过滤的候选。
+
 数据集实际统计：
 
 | Split | Samples | Rooms  | Unique object models |

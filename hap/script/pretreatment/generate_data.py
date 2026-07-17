@@ -59,8 +59,24 @@ def main():
         help="覆盖配置中的 max_object_nums"
     )
     parser.add_argument(
+        "--max-scenes", type=int, default=None,
+        help="最多处理的场景数；用于数据生成 smoke test"
+    )
+    parser.add_argument(
         "--vlm-batch-size", type=int, default=256,
         help="Phase 2 VLM 批量推理批次大小（默认 256，减小可避免 OOM）"
+    )
+    parser.add_argument(
+        "--vlm-splits", type=str, default="train,val,test",
+        help="Phase 2 要处理的 split，逗号分隔（默认 train,val,test）"
+    )
+    parser.add_argument(
+        "--vlm-limit", type=int, default=None,
+        help="Phase 2 每个 split 最多处理的样本数；用于 API smoke test"
+    )
+    parser.add_argument(
+        "--vlm-refresh", action="store_true",
+        help="重新生成已带 VLM 描述的样本（缓存键仍按模型隔离）"
     )
 
     args = parser.parse_args()
@@ -76,6 +92,8 @@ def main():
         config.setdefault("data", {})["output_dir"] = args.output_dir
     if args.max_objects:
         config.setdefault("generation", {})["max_object_nums"] = args.max_objects
+    if args.max_scenes:
+        config.setdefault("generation", {})["max_scenes"] = args.max_scenes
 
     # 验证路径
     data_config = config.get("data", {})
@@ -90,14 +108,25 @@ def main():
         sys.exit(1)
 
     generator = HeatmapDataGenerator(config)
+    vlm_splits = [part.strip() for part in args.vlm_splits.split(",") if part.strip()]
 
     if args.phase == "1":
         generator.run_phase1()
     elif args.phase == "2":
-        generator.run_phase2(vlm_batch_size=args.vlm_batch_size)
+        generator.run_phase2(
+            vlm_batch_size=args.vlm_batch_size,
+            splits=vlm_splits,
+            limit_per_split=args.vlm_limit,
+            refresh=args.vlm_refresh,
+        )
     else:  # all
         generator.run_phase1()
-        generator.run_phase2(vlm_batch_size=args.vlm_batch_size)
+        generator.run_phase2(
+            vlm_batch_size=args.vlm_batch_size,
+            splits=vlm_splits,
+            limit_per_split=args.vlm_limit,
+            refresh=args.vlm_refresh,
+        )
 
 
 if __name__ == "__main__":
