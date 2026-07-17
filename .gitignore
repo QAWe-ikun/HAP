@@ -27,3 +27,5 @@ hap/checkpoints/
 Thumbs.db
 .vscode/
 .idea/
+# Agent
+.agent/
