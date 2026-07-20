@@ -15,3 +15,10 @@ Upstream remotes at import time:
 
 This file records provenance only. The unified repository has its own Git
 history and does not contain nested `.git` directories.
+
+## Ignored Baseline Working Trees
+
+Official comparison implementations are cloned under the ignored
+`baselines/upstreams/` directory. They retain independent Git histories and are
+not vendored into the unified repository. Exact URLs and revisions are recorded
+in `baselines/UPSTREAM_LOCK.json`.

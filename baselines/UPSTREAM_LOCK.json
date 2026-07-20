@@ -1,0 +1,40 @@
+{
+  "captured_at": "2026-07-17",
+  "repositories": {
+    "anyplace": {
+      "url": "https://github.com/ac-rad/anyplace.git",
+      "branch": "main",
+      "revision": "3049f78ad226ba0d9e54c63e2ca7ad7bbcfaa45e"
+    },
+    "layoutvlm": {
+      "url": "https://github.com/sunfanyunn/LayoutVLM.git",
+      "branch": "main",
+      "revision": "85d06b4cd2478551188a0b4a47cd658c85c41315"
+    },
+    "metaspatial": {
+      "url": "https://github.com/PzySeere/MetaSpatial.git",
+      "branch": "main",
+      "revision": "a3c89c27674550d6517f790bc1d7435f148ace67"
+    },
+    "placeit3d": {
+      "url": "https://github.com/nianticlabs/placeit3d.git",
+      "branch": "main",
+      "revision": "f477a8f2ad1d257300d79386042b4e38fa1e009a"
+    },
+    "robopoint": {
+      "url": "https://github.com/wentaoyuan/RoboPoint.git",
+      "branch": "master",
+      "revision": "206cb1e086fc3960a8673725a8540766655cd9c5"
+    },
+    "sage": {
+      "url": "https://github.com/NVlabs/sage.git",
+      "branch": "main",
+      "revision": "fe3966013a495dc1642710de93a83ddf66e534a0"
+    },
+    "scenesmith": {
+      "url": "https://github.com/nepfaff/scenesmith.git",
+      "branch": "main",
+      "revision": "67cc408fd38334b4a926efef45e284302ed5055b"
+    }
+  }
+}

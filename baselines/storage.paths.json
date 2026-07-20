@@ -1,0 +1,7 @@
+{
+  "model_root": "F:\\models\\HAP\\baselines",
+  "dataset_root": "F:\\3D_Datasets\\HAP_baselines",
+  "output_root": "F:\\outputs\\HAP\\baselines",
+  "hf_home": "F:\\models\\HAP\\huggingface",
+  "torch_home": "F:\\models\\HAP\\torch"
+}

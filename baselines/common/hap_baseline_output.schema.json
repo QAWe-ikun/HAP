@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hap.local/schemas/hap-baseline-output.schema.json",
+  "title": "HAP baseline output",
+  "type": "object",
+  "required": ["sample_id", "method", "status", "runtime_seconds"],
+  "properties": {
+    "sample_id": {"type": "string"},
+    "method": {"type": "string"},
+    "status": {
+      "type": "string",
+      "enum": ["ok", "invalid_output", "timeout", "runtime_error"]
+    },
+    "pose_world": {
+      "type": ["object", "null"],
+      "properties": {
+        "translation_xyz": {
+          "type": "array",
+          "items": {"type": "number"},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "quaternion_xyzw": {
+          "type": "array",
+          "items": {"type": "number"},
+          "minItems": 4,
+          "maxItems": 4
+        }
+      },
+      "required": ["translation_xyz", "quaternion_xyzw"],
+      "additionalProperties": false
+    },
+    "image_points_uv": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {"type": "number"},
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "candidate_poses_world": {
+      "type": "array",
+      "items": {"type": "object"}
+    },
+    "layout_json_path": {"type": ["string", "null"]},
+    "runtime_seconds": {"type": "number", "minimum": 0},
+    "api_calls": {"type": "integer", "minimum": 0},
+    "api_cost_usd": {"type": ["number", "null"], "minimum": 0},
+    "metadata": {"type": "object"}
+  },
+  "additionalProperties": false
+}
