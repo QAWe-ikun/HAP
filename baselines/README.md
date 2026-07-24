@@ -54,12 +54,13 @@ baselines/
 
 All non-target objects remain fixed. Every method receives the same target
 asset, instruction, camera calibration, and scene geometry to the extent its
-native interface supports them. The final candidate pose is evaluated through
-the same HAP bitset release test and Isaac Sim drop-and-settle protocol.
+native interface supports them. Reproduce and report each baseline with its
+official evaluator and metrics before any HAP comparison. Do not add HAP's
+release search, pose correction, or drop-and-settle to an upstream baseline.
 
-Report valid-region hit, relation satisfaction, valid rotation, initial
-collision-free rate, support validity, stability, penetration, tilt, horizontal
-drift, SimReady, latency, and API cost.
+Report only the metrics defined by the upstream benchmark. Runtime and resource
+logs may be retained for debugging, but they are not benchmark metrics and must
+not appear in the comparison table.
 
 Methods that require adaptation must be named explicitly, for example
 `LayoutVLM-adapted`; adapted results must not be presented as native upstream
@@ -71,9 +72,10 @@ All systems receive the same room boundary, asset inventory, object dimensions,
 and structured semantic constraints. HAP places objects sequentially in support
 topological order. Full-scene methods may use their native generation loop.
 
-Report object completion versus step, final scene completion, collision rate,
-support-DAG validity, semantic relation satisfaction, stability, runtime, and
-API cost. Open-loop and closed-loop systems must be identified separately.
+Use the selected full-scene benchmark's released evaluator and metric names.
+Do not introduce a new aggregate score or a locally chosen pass threshold.
+Open-loop and closed-loop systems must still be identified separately as
+protocol variants, not merged into one result.
 
 ### C. Native benchmark reproduction
 
@@ -122,3 +124,94 @@ dot sourcing so the environment changes persist:
 ```powershell
 . .\baselines\scripts\activate_storage.ps1
 ```
+
+For WSL, source the Bash equivalent. It converts the Windows paths in
+`storage.paths.json` to their `/mnt/<drive>/...` forms:
+
+```bash
+source baselines/scripts/activate_storage.sh
+bash baselines/scripts/preflight.sh
+```
+
+Use a separate Conda environment for each upstream method. In particular,
+RoboPoint uses Python 3.10; do not install its pinned PyTorch stack into a
+Python 3.13 base environment.
+
+### RoboPoint on a single RTX 4090
+
+The full 13B checkpoint does not leave enough memory for native FP16 inference
+on a 24 GB card. After completing the official interactive smoke test, run the
+batch evaluator through the non-invasive quantized wrapper:
+
+```bash
+python baselines/adapters/robopoint_quantized_eval.py \
+  --model-path /mnt/f/models/HAP/baselines/robopoint/robopoint-v1-vicuna-v1.5-13b \
+  --image-folder /mnt/f/3D_Datasets/HAP_baselines/robopoint/where2place/images \
+  --question-file /mnt/f/3D_Datasets/HAP_baselines/robopoint/where2place/point_questions.jsonl \
+  --answer-file /mnt/f/outputs/HAP/baselines/robopoint/where2place-8bit.jsonl \
+  --load-8bit \
+  --temperature 0
+```
+
+Add `--limit 1` for a one-question batch smoke test. The wrapper leaves the
+official evaluator untouched, preserves its raw JSONL, and writes a `.run.json`
+sidecar labeling the result `RoboPoint-8bit`. Quantized results must be reported
+separately from the native FP16 baseline.
+
+### HAP semantic heatmap on Where2Place
+
+Where2Place has no target-object crop, depth, camera calibration, or 3D scene
+geometry. Consequently, the adapter below evaluates only HAP's learned semantic
+heatmap and must be reported as `HAP-semantic-only-zero-shot`, not as the full
+HAP system. It uses zero object tokens, keeps the original semantic instruction,
+and evaluates top heatmap-cell centres against the official masks.
+
+```bash
+python baselines/adapters/eval_hap_where2place.py \
+  --checkpoint /path/to/hap/checkpoints/best_peak.pth \
+  --data-dir /mnt/f/3D_Datasets/HAP_baselines/robopoint/where2place \
+  --output-dir /mnt/f/outputs/HAP/baselines/hap/where2place
+```
+
+Use `--limit 1` for a smoke test and `--save-heatmaps` when qualitative figures
+are needed. The adapter writes an answer JSONL in the official format. Calculate
+and report only the `Accuracy` printed by RoboPoint's released
+`robopoint/eval/summarize_vqa.py`; do not add heatmap-specific metrics.
+
+### AnyPlace low-level pose reproduction
+
+The released AnyPlace evaluator uses Python 3.8, PyTorch 1.13.1+cu117,
+`torch-scatter`, and `torch-cluster`. Its documented KNN_CUDA 0.2 wheel is no
+longer available at the published URL. The compatibility module under
+`baselines/compat/knn_cuda` preserves that import and implements its interface
+with `torch.cdist`; the released inference path itself uses `torch_cluster` FPS
+and does not instantiate KNN_CUDA.
+
+The adapter stages copies of evaluation scenes under the output directory, so
+the downloaded dataset remains immutable, then calls the official evaluator and
+preserves every raw `*_relative_pose_prediction.npy` file:
+
+```bash
+conda activate anyplace
+cd /mnt/e/project/HAP
+
+python baselines/adapters/run_anyplace_official.py \
+  --task stacking \
+  --eval-root /mnt/f/3D_Datasets/HAP_baselines/anyplace/extracted/anyplace_eval \
+  --object-root /mnt/f/3D_Datasets/HAP_baselines/anyplace/extracted/obj_cad_files/eval \
+  --checkpoint /mnt/f/models/HAP/baselines/anyplace/anyplace_ckpts/anyplace_multitask/model.pth \
+  --output-dir /mnt/f/outputs/HAP/baselines/anyplace/stacking-official
+```
+
+Valid tasks are `stacking`, `inserting`, `vial_inserting`, and `hanging`. Add
+`--limit 1` only to verify execution on an official-parameter scene. The runner
+does not expose model-parameter overrides.
+
+The released hanging configuration requests Molmo point files named
+`scaledrack_*_points_3d.npy`, but these files are absent from the official eval,
+checkpoint, object-CAD, and training archives. Preserve the native failure as a
+release-artifact failure; do not report an altered fallback result.
+
+Pose generation alone is not the paper's physical success metric. Native task
+success additionally requires the separately installed Isaac Lab, CuRobo, and
+AnyGrasp execution pipeline described by the upstream repository.

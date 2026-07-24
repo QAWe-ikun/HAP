@@ -554,12 +554,36 @@ python script/pretreatment/enqueue_isaac_jobs.py \
   --max_retries 2
 ```
 
+On this workstation Isaac Sim 6.0.1 is installed at
+`E:\isaac-sim-standalone-6.0.1-windows-x86_64`. Before starting the consumer,
+run the deterministic cube-on-floor smoke test. `WARP_CACHE_PATH` is required
+because the default user Warp cache may not be writable on this machine:
+
+```powershell
+$IsaacRoot = "E:\isaac-sim-standalone-6.0.1-windows-x86_64"
+$IsaacCacheRoot = "E:\project\HAP\hap\outputs\isaac_cache"
+$env:OMNI_KIT_ACCEPT_EULA = "YES"
+$env:WARP_CACHE_PATH = "$IsaacCacheRoot\warp"
+$env:OPTIX_CACHE_PATH = "$IsaacCacheRoot\optix"
+
+& "$IsaacRoot\python.bat" `
+  E:\project\HAP\hap\script\pretreatment\create_isaac_smoke_fixture.py `
+  --output_dir E:\project\HAP\hap\outputs\isaac_smoke
+
+& "$IsaacRoot\python.bat" `
+  E:\project\HAP\hap\script\pretreatment\run_isaac_settle.py `
+  --manifest E:\project\HAP\hap\outputs\isaac_smoke\manifest.json `
+  --headless
+```
+
+The checked result must report `stable=true`, `support_valid=true`, and
+`sim_ready=true`; the cube's final prepared Y coordinate should be near zero.
+
 Start a persistent Windows consumer. One `SimulationApp` is created at startup
 and reused for every claimed job:
 
 ```powershell
-$env:OMNI_KIT_ACCEPT_EULA = "YES"
-C:\isaacsim\python.bat `
+& "$IsaacRoot\python.bat" `
   E:\project\HAP\hap\script\pretreatment\run_isaac_consumer.py `
   --shared_root E:\project\HAP\hap `
   --queue_root E:\project\HAP\hap\outputs\physics_queue `

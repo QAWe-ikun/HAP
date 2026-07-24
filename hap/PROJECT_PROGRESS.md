@@ -252,9 +252,14 @@ The P0 system now has a durable producer-consumer execution path:
 - The Isaac boundary maps $(x,y,z)_{\mathrm{Y-up}}$ to $(x,-z,y)_{\mathrm{Z-up}}$ and maps the settled transform back to project Y-up coordinates.
 - The voxel grid is bounded only by the room envelope; the extruded room exterior is explicitly occupied and any target-kernel grid overflow is a collision.
 
+Windows runtime validation completed on 2026-07-23:
+
+- Isaac Sim `6.0.1-rc.7` starts headlessly from `E:\isaac-sim-standalone-6.0.1-windows-x86_64` and detects the RTX 4090.
+- The deterministic cube-on-floor fixture completes a real PhysX run with valid support, stable settle, convex-decomposition target collision, and `sim_ready=true`.
+- Warp 1.13.0 requires `WARP_CACHE_PATH` to point at a writable project cache on this workstation.
+
 Remaining P0 runtime validation:
 
-1. Install Isaac Sim 6.x natively on Windows and run one real queue smoke job.
-2. Confirm PhysX contact-report APIs and collider cooking with the installed Isaac build.
-3. Measure persistent-consumer startup amortization, per-sample P50/P95 latency, GPU memory, and failure rates.
-4. Run a small multi-consumer test only after one consumer is stable.
+1. Drain a small real HAP manifest queue with one persistent consumer.
+2. Measure persistent-consumer startup amortization, per-sample P50/P95 latency, GPU memory, and failure rates.
+3. Run a small multi-consumer test only after one consumer is stable.
