@@ -26,6 +26,7 @@ $repositories = [ordered]@{
     'metaspatial'= 'https://github.com/PzySeere/MetaSpatial.git'
     'sage'       = 'https://github.com/NVlabs/sage.git'
     'scenesmith' = 'https://github.com/nepfaff/scenesmith.git'
+    'holodeck'   = 'https://github.com/allenai/Holodeck.git'
 }
 
 foreach ($entry in $repositories.GetEnumerator()) {

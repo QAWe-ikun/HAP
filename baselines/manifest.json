@@ -79,6 +79,17 @@
       "notes": "Full paper-quality reproduction requires large gated assets, OpenAI API access, and approximately 45 GB aggregate GPU memory."
     },
     {
+      "id": "holodeck",
+      "name": "Holodeck",
+      "tier": "system",
+      "task": "language_guided_simulation_ready_full_scene_generation",
+      "repository": "https://github.com/allenai/Holodeck.git",
+      "paper": "https://arxiv.org/abs/2312.09067",
+      "local_path": "upstreams/holodeck",
+      "integration": "official_native_full_scene",
+      "notes": "Run the pinned official generator with its released Objathor 2023_09_23 assets and load the resulting house JSON in AI2-THOR."
+    },
+    {
       "id": "optiscene",
       "name": "OptiScene",
       "tier": "candidate",

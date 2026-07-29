@@ -14,6 +14,7 @@ vendoring third-party repositories into the HAP Git history.
 | Primary | MetaSpatial | RL-trained direct 3D layout prediction baseline | Official code |
 | System | SAGE | Agentic, physics-validated scene and robot-task generation | Pinned official code |
 | System | SceneSmith | Agentic, simulation-ready full-scene construction baseline | Official code |
+| System | Holodeck | LLM-planned simulation-ready full-scene generation | Pinned official code |
 | System | SceneReVis / Qwen | Iterative VLM tool-call baseline already present in `hap/` | In-tree implementation |
 | Candidate | OptiScene | SFT plus two-stage DPO full-scene/editing baseline | Awaiting a verified public repository/checkpoint |
 
@@ -96,7 +97,9 @@ based only on a method-level reimplementation.
 7. Run `powershell -ExecutionPolicy Bypass -File baselines/scripts/preflight.ps1`
    to see which methods are ready for native evaluation.
 
-Do not place API keys in JSON fixtures or repository files. SAGE uses configurable
+Do not place API keys in JSON fixtures or repository files. Holodeck uses the
+`OPENAI_API_KEY` environment variable and its released code selects
+`gpt-4o-2024-05-13`. SAGE uses configurable
 model endpoints and key files, SceneSmith currently requires an OpenAI API key
 for its default agent configuration, and LayoutVLM's official entry point also
 expects an OpenAI API key.
@@ -136,6 +139,9 @@ bash baselines/scripts/preflight.sh
 Use a separate Conda environment for each upstream method. In particular,
 RoboPoint uses Python 3.10; do not install its pinned PyTorch stack into a
 Python 3.13 base environment.
+
+The complete native Holodeck setup and scene-generation command is recorded in
+`baselines/HOLODECK_REPRO.md`.
 
 ### RoboPoint on a single RTX 4090
 

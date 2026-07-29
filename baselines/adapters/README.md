@@ -75,3 +75,22 @@ coordinate conversion, and physical execution can be separated.
 The implementation already lives in this repository. Preserve the raw tool call,
 count invalid or unparsable calls as failures, and pass recovered poses through
 the same physical executor.
+
+## Holodeck-Qwen
+
+- `run_holodeck_qwen.py` is a provider adaptation, not the native Holodeck or
+  paper-exact baseline.
+- It preserves the pinned Holodeck prompts, string parsers, asset retrieval,
+  DFS constraint layout, and AI2-THOR execution. Only the legacy OpenAI
+  completion callable is replaced by Qwen's compatible Chat Completions API.
+- Use a separate output directory and label results `Holodeck-Qwen3.7-Max`.
+- Thinking is disabled by default because Holodeck expects a strict answer
+  string within its original 2048-token budget. Never concatenate Qwen's
+  `reasoning_content` with the answer consumed by Holodeck.
+- Object selection is sequential by default. The released four-process pool can
+  deadlock after PyTorch/OpenCLIP initialization under WSL; sequential mode
+  calls the same `plan_room` implementation and is identical for a one-room
+  smoke test apart from execution scheduling.
+- Small-object retrieval uses the same sequential scheduling workaround. Its
+  original `select_small_objects_per_receptacle` function and ordering are
+  unchanged.

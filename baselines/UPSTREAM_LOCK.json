@@ -35,6 +35,11 @@
       "url": "https://github.com/nepfaff/scenesmith.git",
       "branch": "main",
       "revision": "67cc408fd38334b4a926efef45e284302ed5055b"
+    },
+    "holodeck": {
+      "url": "https://github.com/allenai/Holodeck.git",
+      "branch": "main",
+      "revision": "362b8ed948b867b69a72f1f9491f4caa88419bfc"
     }
   }
 }

@@ -49,6 +49,7 @@ $methodNames = @(
     'layoutvlm',
     'metaspatial',
     'scenesmith'
+    'holodeck'
 )
 foreach ($methodName in $methodNames) {
     foreach ($root in @(
