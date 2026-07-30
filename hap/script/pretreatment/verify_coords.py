@@ -41,7 +41,7 @@ ortho_scale = span * 1.2
 
 print(f"Room params: cx={cx}, cz={cz}, ortho_scale={ortho_scale}")
 
-image_size = 1024
+image_size = 256
 heatmap_res = 256
 all_pass = True
 
@@ -108,7 +108,7 @@ print("\n" + "=" * 60)
 print("TEST 5: Heatmap peak aligns with renderer pixel")
 print("=" * 60)
 
-def gen_heatmap(tx, tz, bounds_bottom, image_size, sigma=15.0):
+def gen_heatmap(tx, tz, bounds_bottom, image_size, sigma=30.0):
     bounds = np.array(bounds_bottom)
     xs, zs = bounds[:, 0], bounds[:, 2]
     cx_ = (xs.min() + xs.max()) / 2

@@ -10,9 +10,9 @@ data:
 
 generation:
   # 图像分辨率 (正方形)
-  image_size: 1024
+  image_size: 256
   # 高斯热力图 sigma (像素)
-  heatmap_sigma: 15.0
+  heatmap_sigma: 30.0
   # 每个场景最多处理的物体数
   max_object_nums: 5
   # 逐步场景补全：先同时移除多个物体，再按顺序逐个恢复

@@ -736,7 +736,7 @@ def visualize_sample(
     dist = point_distance(pred_peak, gt_peak)
 
     # Overlay panels use the room image as the coordinate system. The heatmaps are
-    # 256x256, while the rendered top-view image is usually 1024x1024.
+    # The heatmap and the newly generated top-view image are both 256x256.
     gt_heatmap_overlay = resize_heatmap_for_overlay(gt_heatmap, room_img.size)
     pred_heatmap_overlay = resize_heatmap_for_overlay(pred_heatmap, room_img.size)
     gt_peak_overlay = scale_peak_to_image(gt_peak, gt_heatmap.shape, room_img.size)

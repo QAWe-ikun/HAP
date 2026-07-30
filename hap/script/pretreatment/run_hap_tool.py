@@ -450,7 +450,7 @@ def main() -> None:
         geom_name="sage_scene",
     )
     bounds_bottom, bounds_top = _sage_room_bounds(request.get("room", {}))
-    renderer = OrthoRenderer(image_size=1024)
+    renderer = OrthoRenderer(image_size=256)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, model_config = _load_heatmap_model(Path(args.checkpoint), device)
     backend = create_physics_backend(

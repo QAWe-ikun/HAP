@@ -72,7 +72,7 @@ class HeatmapDataGenerator:
         for split in ["train", "val", "test"]:
             (self.output_dir / split).mkdir(parents=True, exist_ok=True)
 
-        image_size = gen_config.get("image_size", 1024)
+        image_size = gen_config.get("image_size", 256)
 
         self.scene_builder = SceneBuilder(self.model_dir)
 
@@ -80,7 +80,7 @@ class HeatmapDataGenerator:
 
         self.heatmap_generator = HeatmapGenerator(
             image_size=image_size,
-            sigma=gen_config.get("heatmap_sigma", 15.0),
+            sigma=gen_config.get("heatmap_sigma", 30.0),
         )
 
         self.sample_saver = SampleSaver(self.output_dir)

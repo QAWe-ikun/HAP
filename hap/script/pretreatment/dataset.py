@@ -35,7 +35,7 @@ class HeatmapPlacementDataset(Dataset):
         self,
         data_dir: Path,
         split: str = "train",
-        image_size: int = 1024,
+        image_size: int = 256,
         mask_size: int = 256,
         normalize: bool = True,
     ):
@@ -178,7 +178,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_dir", type=str, default="./output/heatmap_data")
     parser.add_argument("--split", type=str, default="train")
-    parser.add_argument("--image_size", type=int, default=1024)
+    parser.add_argument("--image_size", type=int, default=256)
     parser.add_argument("--mask_size", type=int, default=256)
     args = parser.parse_args()
 

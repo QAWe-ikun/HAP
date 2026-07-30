@@ -66,5 +66,5 @@ def test_api_description_contract_and_prompt_restrict_future_references():
     assert "already visible in Image 1" in prompt
     assert "hidden/future objects" in prompt
 
-    image = np.zeros((1024, 1024, 3), dtype=np.uint8)
+    image = np.zeros((256, 256, 3), dtype=np.uint8)
     assert client._image_data_url(image).startswith("data:image/png;base64,")

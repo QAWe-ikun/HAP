@@ -26,8 +26,8 @@ class HeatmapGenerator:
 
     def __init__(
         self,
-        image_size: int = 1024,
-        sigma: float = 15.0,
+        image_size: int = 256,
+        sigma: float = 30.0,
     ):
         self.image_size = image_size
         self.sigma = sigma

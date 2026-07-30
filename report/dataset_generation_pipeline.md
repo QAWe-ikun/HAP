@@ -1,0 +1,868 @@
+# HAP-100K 数据生成规范
+
+更新日期：2026-07-30
+
+## 1. 数据集目标
+
+HAP-100K 从 3D-FRONT 场景和 3D-FUTURE 资产生成 100,000 个相机对齐的物体放置样本。
+
+| Split | 最终有效样本数 |
+| --- | ---: |
+| train | 80,000 |
+| val | 10,000 |
+| test | 10,000 |
+| 总计 | 100,000 |
+
+每条样本定义一个条件放置任务：
+
+- 输入：当前透视相机下的 `before RGB`、目标物体参考图和英文放置指令；
+- 输出：与 `before RGB` 像素对齐的 256×256 放置热力图；
+- 监督中心：目标物体在支撑面上的放置或安装锚点；
+- 目标姿态：保持原始旋转和尺度，在支撑平面内进行平移；
+- 文本来源：train/val/test 统一使用 Qwen3.7-Max 多模态 API；
+- 最终样本状态：`generation_status = complete`。
+
+HAP 数据集负责几何合法性、结构化语义、文本—位置一致性和相机—GT 对齐。SAGE/VLM 等上游模块负责场景规划、物体选择、功能合理性和场景分布管理。
+
+## 2. 两阶段总体架构
+
+数据生成沿用 `generate_data.py --phase 1/2/all` 的两阶段框架。
+
+```text
+Phase 1：几何与结构化监督生成
+  场景与资产加载
+  -> 房间级 split
+  -> 支撑关系与放置锚点
+  -> 逐步场景补全轨迹
+  -> 原始位姿与平移增强候选
+  -> 支撑边界、房间边界与 SAT 验证
+  -> 基础透视相机与轻微相机增强
+  -> before / after / object RGB
+  -> 3D 支撑平面高斯与合法区域
+  -> 相机对齐 GT 热力图
+  -> instruction_spec
+  -> metadata.pending.jsonl
+
+Phase 2：自然语言生成
+  pending 记录
+  -> Qwen3.7-Max 结构化改写
+  -> 关系、引用和格式校验
+  -> metadata.jsonl
+```
+
+Phase 1 产生可复现的几何、图像、GT 和文本结构。Phase 2 将文本结构转换为自然英文。两个阶段通过 `sample_id` 和 `instruction_spec` 对齐。
+
+## 3. 输入与坐标约定
+
+输入路径：
+
+```text
+D:\3D-Dataset\dataset-ssr3dfront\scenes
+D:\3D-Dataset\3D-FUTURE-model
+```
+
+输入规模：
+
+- 14,992 个场景 JSON；
+- 39,136 个 3D-FUTURE 模型目录。
+
+统一坐标约定：
+
+```text
+World: +X right, +Y up, +Z forward
+World unit: meter
+Quaternion: [x, y, z, w]
+Image: u right, v down, origin at top-left
+Matrix storage: row-major
+```
+
+场景构建读取：
+
+- 房间地面、墙面与天花板；
+- 家具 mesh、位置、旋转和尺度；
+- 实例 ID、资产 ID、类别和外观描述；
+- 物体支撑关系；
+- 地板、桌面、柜面、床面、墙面和天花板支撑区域。
+
+## 4. 房间级数据划分
+
+场景使用固定随机种子 `42` 进行房间级划分：
+
+```text
+train 80% / val 10% / test 10%
+```
+
+同一房间产生的轨迹步骤、原始位姿、平移增强和相机增强继承相同 split。`splits/train_scenes.txt`、`val_scenes.txt` 和 `test_scenes.txt` 保存完整房间清单。
+
+## 5. 逐步场景补全
+
+每个场景选择最多 5 个目标，按目标 XZ footprint 面积从大到小排序。选中的目标首先形成缺失集合，然后按顺序逐个恢复。
+
+示例：
+
+```text
+S0：沙发、茶几、椅子、落地灯处于缺失状态
+S1：加入沙发
+S2：加入茶几
+S3：加入椅子
+S4：加入落地灯
+```
+
+第 `i` 步生成：
+
+- `before`：早期目标已经恢复，当前目标与后续目标处于缺失状态；
+- `after`：在 `before` 基础上加入当前目标；
+- `object RGB`：当前目标参考图；
+- `trajectory`：轨迹 ID、步骤索引、已恢复对象和后续对象。
+
+轨迹 metadata：
+
+```json
+{
+  "trajectory_id": "scene_000001_trajectory_000",
+  "step_index": 2,
+  "total_steps": 5,
+  "initial_removed_object_ids": ["obj_0001", "obj_0002", "obj_0003"],
+  "placed_before_object_ids": ["obj_0001", "obj_0002"],
+  "remaining_after_object_ids": [],
+  "order": "footprint_desc"
+}
+```
+
+## 6. 支撑关系与放置锚点
+
+每个目标建立支撑类型、支撑面和放置锚点。
+
+| 目标示例 | `support.type` | 支撑平面 |
+| --- | --- | --- |
+| 沙发、桌子、落地灯 | `floor` | 地板 |
+| 书、杯子、摆件 | `object_surface` | 桌面、柜面或床面 |
+| 壁画、墙饰 | `wall` | 墙面 |
+| 吸顶灯、吊灯 | `ceiling` | 天花板 |
+
+通用 3D 支撑平面：
+
+```text
+Plane Π: n dot (X - P0) = 0
+X(s,t) = P0 + s*e1 + t*e2
+```
+
+- `P0`：平面原点；
+- `n`：平面法线；
+- `e1/e2`：平面内正交切线；
+- `(s,t)`：以米表示的平面局部坐标。
+
+放置锚点定义：
+
+| 支撑类型 | 锚点 |
+| --- | --- |
+| 地板 | 目标底部支撑中心 |
+| 物体表面 | 目标底部接触中心 |
+| 墙面 | 目标背面安装中心 |
+| 天花板 | 目标与天花板的连接点 |
+
+物体原点由锚点和固定偏移恢复：
+
+```text
+object_origin = placement_anchor + anchor_to_object_offset
+```
+
+## 7. 平移增强
+
+候选位姿集合由原始位姿和支撑平面内的平移位姿组成。目标旋转、尺度、资产和 `anchor_to_object_offset` 保持固定。
+
+### 7.1 原始位姿
+
+原始位姿记录：
+
+```json
+{
+  "is_original_pose": true,
+  "type": "none",
+  "translation_world_xyz": [0.0, 0.0, 0.0],
+  "translation_distance_m": 0.0,
+  "rotation_changed": false
+}
+```
+
+原始位姿进入完整的支撑、边界、SAT、相机、GT 和文本流程。
+
+### 7.2 靠墙物体
+
+系统根据目标 footprint 到墙段的距离识别原墙。靠墙增强保持原始旋转和墙面法向距离，沿墙切线方向采样新锚点。
+
+```text
+P_new = P_original + delta * wall_tangent
+```
+
+采样区间结合墙段长度和目标沿墙方向的半投影长度。角落物体使用与角落边界相容的局部采样区间。
+
+### 7.3 非靠墙物体
+
+非靠墙物体在整个合法支撑区域内采样新的 `(s,t)`。候选满足：
+
+- 与原始位置达到配置的最小平移距离；
+- 与同一目标的其他增强位置达到配置的最小间隔；
+- 支撑、边界和 SAT 状态全部有效；
+- 位置能够形成明确的 `instruction_spec`。
+
+最小距离用于样本去重。每个通过候选独立生成 `after`、文本结构、VLM 文本和 GT。
+
+### 7.4 各类支撑面上的平移
+
+- 地板目标沿地板局部 `e1/e2` 平移；
+- 桌面目标沿桌面局部 `e1/e2` 平移并保持接触高度；
+- 墙面目标沿墙面切线平移并保持安装偏移；
+- 天花板目标沿天花板局部 `e1/e2` 平移并保持悬挂偏移。
+
+## 8. SAT 保守几何验证
+
+每个目标按原始旋转建立保守 footprint 或体素模板。候选通过平移模板完成单阶段验证。
+
+有效候选满足：
+
+```text
+support_contained = true
+room_contained = true
+sat_collision_free = true
+support_contact_valid = true
+movement_rule_valid = true
+```
+
+验证内容：
+
+1. 目标接触 footprint 位于支撑区域；
+2. 目标保守体积位于房间和安装边界；
+3. 目标与障碍物的法向/高度范围发生交叠时执行切平面 SAT；
+4. 目标与场景物体保持 `collision_free`；
+5. 锚点与支撑面保持接触；
+6. 靠墙目标保持在原墙移动带中。
+
+几何验证结果写入 `geometry` metadata。Isaac Sim 用于抽样审计和下游物理实验。
+
+## 9. 相机与图像生成
+
+每个场景或轨迹建立一个确定性的基础透视相机。基础相机覆盖房间、目标支撑区域和主要参照物。相机位置固定，相机增强包含轻微旋转和焦距缩放。
+
+推荐配置：
+
+```yaml
+camera:
+  projection: perspective
+  image_size: 256
+  variants_per_pose: 1
+  position_mode: fixed_base
+  rotation_jitter:
+    yaw_deg: [-8.0, 8.0]
+    pitch_deg: [-5.0, 5.0]
+    roll_deg: [-2.0, 2.0]
+  zoom_jitter:
+    factor: [0.9, 1.1]
+```
+
+焦距增强：
+
+```text
+fx_aug = zoom_factor * fx_base
+fy_aug = zoom_factor * fy_base
+cx = cy = 127.5
+```
+
+同一条样本的 `before`、`after` 和 GT 使用相同的相机内外参。相机采样器选择锚点在画面内、支撑区域可见且参照物清晰的扰动参数。
+
+正式样本保存：
+
+- 256×256 `before RGB`；
+- 256×256 `after RGB`；
+- 256×256 `object RGB`。
+
+## 10. 3D 支撑平面高斯
+
+对于接受锚点在支撑平面中的局部坐标 `(s0,t0)`，生成二维高斯：
+
+```text
+G(s,t) = exp(-((s-s0)^2 + (t-t0)^2) / (2*sigma_m^2))
+```
+
+参考分辨率和高斯参数：
+
+```text
+heatmap_resolution = 256
+sigma_reference_pixels = 30
+sigma_m = 30 * canonical_plane_scale / 256
+```
+
+世界支撑平面合法区域：
+
+```text
+M_valid = M_support AND M_containment AND M_SAT AND M_movement
+H_plane = G * M_valid
+```
+
+目标 footprint 通过支撑包含和 SAT 决定合法锚点区域。`H_plane` 使用 `max = 1` 归一化，与加权 BCE 训练目标一致。
+
+## 11. 相机对齐 GT 投影
+
+相机图像中的每个像素 `(u,v)`产生一条世界射线。射线与当前目标支撑平面相交后得到交点 `Q`，再从 `H_plane` 双线性采样。
+
+```python
+ray = camera.pixel_to_ray(u, v)
+q = intersect_plane(ray, support_plane)
+
+if q is not None and support_valid(q) and visible_from_camera(q):
+    s, t = support_plane.world_to_local(q)
+    camera_heatmap[v, u] = bilinear_sample(H_plane, s, t)
+else:
+    camera_heatmap[v, u] = 0
+```
+
+`visible_from_camera` 使用完整 `before` 场景 mesh 的精确 first-hit 距离执行可见性门控。支撑平面覆盖地板、物体表面、墙面和天花板。
+
+相机热力图按最大值归一化，并保存为 256×256 uint8 PNG。透视投影自然产生随视角、距离和支撑面方向变化的高斯形状。
+
+## 12. Phase 1 文本结构
+
+Phase 1 从最终锚点、支撑关系、当前相机和 `before` 可见对象生成 `instruction_spec`。
+
+```json
+{
+  "target": {
+    "instance_id": "chair_003",
+    "category": "chair",
+    "attributes": ["brown", "wooden"]
+  },
+  "support": {
+    "relation": "on",
+    "type": "floor",
+    "reference_id": "room_floor"
+  },
+  "relations": [
+    {
+      "type": "near",
+      "reference_id": "desk_001",
+      "reference_category": "desk",
+      "frame": "world",
+      "confidence": 0.93
+    },
+    {
+      "type": "right_of",
+      "reference_id": "sofa_002",
+      "reference_category": "sofa",
+      "frame": "camera",
+      "confidence": 0.88
+    }
+  ],
+  "room_region": "near_wall",
+  "mentioned_reference_ids": ["desk_001", "sofa_002"],
+  "forbidden_reference_ids": ["future_object_004"]
+}
+```
+
+结构生成规则：
+
+- `support` 表达目标与支撑面的关系；
+- `relations` 选择具有充分几何 margin 的一到两个空间关系；
+- `frame = world` 表示世界关系；
+- `frame = camera` 表示当前视角下的左右关系；
+- `mentioned_reference_ids` 来自 `before` 中存在且可识别的对象；
+- `forbidden_reference_ids` 记录后续轨迹对象；
+- `confidence` 记录关系判定稳定性。
+
+Phase 1 成功记录写入 `metadata.pending.jsonl`，状态为：
+
+```json
+{
+  "generation_status": "text_pending",
+  "instruction_spec": {},
+  "text": {
+    "status": "pending",
+    "instruction": null,
+    "source": null,
+    "model": null
+  }
+}
+```
+
+## 13. Phase 2 VLM 文本
+
+Phase 2 读取 `text_pending` 记录并向 Qwen API 提供：
+
+1. `before RGB`；
+2. `after RGB`；
+3. `object RGB`；
+4. `instruction_spec`；
+5. 允许与受限引用实例集合。
+
+正式模型：
+
+```text
+qwen3.7-max-2026-06-08
+```
+
+API 将结构化事实改写成自然英文，并返回结构化结果：
+
+```json
+{
+  "instruction": "Please place the brown wooden chair on the floor near the desk and to the right of the sofa.",
+  "expressed_relations": [
+    ["near", "desk_001"],
+    ["right_of", "sofa_002"]
+  ],
+  "mentioned_reference_ids": ["desk_001", "sofa_002"]
+}
+```
+
+文本验证规则：
+
+- 指令以 `Please place ...` 开头；
+- 指令长度小于等于 80 词；
+- `expressed_relations` 覆盖 `instruction_spec.relations`；
+- `mentioned_reference_ids` 属于允许集合；
+- 指令使用英文空间描述；
+- 指令内容对应当前 `before`、`after` 和 GT。
+
+验证成功记录写入最终 `metadata.jsonl`：
+
+```json
+{
+  "generation_status": "complete",
+  "text": {
+    "status": "valid",
+    "source": "vlm_api",
+    "model": "qwen3.7-max-2026-06-08",
+    "prompt_version": "placement_structure_v1"
+  }
+}
+```
+
+需要再次调用 API 的记录写入 `metadata.retry.jsonl`。缓存键：
+
+```text
+model:prompt_version:scene_id:target_id:augmentation_id:camera_id
+```
+
+Phase 1 建立 geometry-ready 候选余量。Phase 2 从 `complete` 记录中按 split 汇总 80K/10K/10K 最终样本。
+
+## 14. 保存目录
+
+```text
+heatmap_data/
+├── manifest.json
+├── splits/
+│   ├── train_scenes.txt
+│   ├── val_scenes.txt
+│   └── test_scenes.txt
+├── train/
+│   ├── metadata.pending.jsonl
+│   ├── metadata.jsonl
+│   ├── metadata.retry.jsonl
+│   └── scene_000001/
+│       ├── before_images/
+│       ├── after_images/
+│       ├── object_images/
+│       ├── heatmaps/
+│       └── valid_masks/
+├── val/
+│   ├── metadata.pending.jsonl
+│   ├── metadata.jsonl
+│   └── ...
+├── test/
+│   ├── metadata.pending.jsonl
+│   ├── metadata.jsonl
+│   └── ...
+├── cache/
+│   └── vlm_desc_cache.json
+└── logs/
+```
+
+| 内容 | 格式 |
+| --- | --- |
+| before / after / object | 256×256 RGB PNG |
+| GT 热力图 | 256×256 uint8 PNG，范围 0–255 |
+| 相机合法位置 mask | 256×256 二值 PNG |
+| Phase 1 索引 | `metadata.pending.jsonl` |
+| Phase 2 最终索引 | `metadata.jsonl` |
+| Phase 2 重试索引 | `metadata.retry.jsonl` |
+| 全局配置 | `manifest.json` |
+
+## 15. 全局 manifest
+
+```json
+{
+  "schema_version": "2.0",
+  "dataset_name": "HAP-100K",
+  "target_samples": {
+    "train": 80000,
+    "val": 10000,
+    "test": 10000
+  },
+  "image": {
+    "width": 256,
+    "height": 256,
+    "color_space": "RGB"
+  },
+  "heatmap": {
+    "coordinate_space": "camera_image",
+    "source": "projected_3d_support_plane",
+    "sigma_reference_pixels": 30.0,
+    "normalization": "max",
+    "storage": "uint8_png"
+  },
+  "camera": {
+    "projection": "perspective",
+    "position_mode": "fixed_base",
+    "yaw_jitter_deg": [-8.0, 8.0],
+    "pitch_jitter_deg": [-5.0, 5.0],
+    "roll_jitter_deg": [-2.0, 2.0],
+    "zoom_factor": [0.9, 1.1]
+  },
+  "augmentation": {
+    "object_rotation": "fixed",
+    "object_translation": true,
+    "wall_objects": "translate_along_original_wall",
+    "non_wall_objects": "sample_full_valid_support_region",
+    "collision_check": "conservative_sat"
+  },
+  "visibility": {
+    "method": "exact_mesh_first_hit"
+  },
+  "split_policy": {
+    "unit": "scene",
+    "room_disjoint": true,
+    "seed": 42
+  },
+  "text": {
+    "source": "vlm_api",
+    "model": "qwen3.7-max-2026-06-08",
+    "generation": "phase2_structured_verbalization",
+    "prompt_version": "placement_structure_v1",
+    "required_prefix": "Please place"
+  },
+  "responsibility": {
+    "hap": [
+      "geometry_validity",
+      "semantic_position_alignment",
+      "camera_gt_alignment"
+    ],
+    "upstream": [
+      "scene_planning",
+      "object_selection",
+      "global_functional_plausibility",
+      "scene_distribution"
+    ]
+  }
+}
+```
+
+## 16. 每样本 metadata
+
+`metadata.jsonl` 每行保存一条最终记录。矩阵字段在生成时写入真实相机参数。
+
+```json
+{
+  "schema_version": "2.0",
+  "sample_id": "scene_000001_obj_0003_aug_001_cam_000",
+  "generation_status": "complete",
+  "split": "train",
+  "scene_name": "scene_000001",
+  "paths": {
+    "before_rgb": "scene_000001/before_images/obj_0003_aug_001_cam_000.png",
+    "after_rgb": "scene_000001/after_images/obj_0003_aug_001_cam_000.png",
+    "object_rgb": "scene_000001/object_images/obj_0003.png",
+    "heatmap": "scene_000001/heatmaps/obj_0003_aug_001_cam_000.png",
+    "valid_mask": "scene_000001/valid_masks/obj_0003_aug_001_cam_000.png"
+  },
+  "instruction_spec": {
+    "target": {
+      "instance_id": "obj_0003",
+      "category": "cabinet",
+      "attributes": []
+    },
+    "support": {
+      "relation": "on",
+      "type": "floor",
+      "reference_id": "room_floor"
+    },
+    "relations": [
+      {
+        "type": "near",
+        "reference_id": "sofa_002",
+        "reference_category": "sofa",
+        "frame": "world",
+        "confidence": 0.91
+      },
+      {
+        "type": "against",
+        "reference_id": "wall_002",
+        "reference_category": "wall",
+        "frame": "world",
+        "confidence": 0.96
+      }
+    ],
+    "mentioned_reference_ids": ["sofa_002", "wall_002"],
+    "forbidden_reference_ids": []
+  },
+  "text": {
+    "instruction": "Please place the cabinet on the floor against the wall near the sofa.",
+    "source": "vlm_api",
+    "model": "qwen3.7-max-2026-06-08",
+    "prompt_version": "placement_structure_v1",
+    "status": "valid",
+    "cache_key": "qwen3.7-max-2026-06-08:placement_structure_v1:scene_000001:obj_0003:aug_001:cam_000"
+  },
+  "target": {
+    "instance_id": 3,
+    "geom_name": "obj_0003",
+    "jid": "asset-id",
+    "model_id": "asset-id",
+    "category": "cabinet",
+    "size_xyz": [1.2, 1.8, 0.5],
+    "rotation_xyzw": [0.0, 0.7071, 0.0, 0.7071],
+    "original_object_origin_xyz": [1.4, 0.0, 2.1],
+    "final_object_origin_xyz": [2.0, 0.0, 2.1],
+    "original_anchor_world_xyz": [1.4, 0.0, 2.1],
+    "final_anchor_world_xyz": [2.0, 0.0, 2.1],
+    "anchor_to_object_offset_xyz": [0.0, 0.0, 0.0]
+  },
+  "support": {
+    "type": "floor",
+    "support_object_id": null,
+    "surface_id": "room_floor",
+    "plane_origin_world_xyz": [0.0, 0.0, 0.0],
+    "plane_normal_world_xyz": [0.0, 1.0, 0.0],
+    "plane_e1_world_xyz": [1.0, 0.0, 0.0],
+    "plane_e2_world_xyz": [0.0, 0.0, 1.0]
+  },
+  "augmentation": {
+    "is_original_pose": false,
+    "type": "wall_translation",
+    "parent_sample_id": "scene_000001_obj_0003_original",
+    "translation_world_xyz": [0.6, 0.0, 0.0],
+    "translation_distance_m": 0.6,
+    "rotation_changed": false,
+    "wall_segment_id": 2,
+    "wall_tangent_xz": [1.0, 0.0],
+    "wall_normal_xz": [0.0, 1.0],
+    "original_wall_distance_m": 0.12
+  },
+  "geometry": {
+    "support_contained": true,
+    "room_contained": true,
+    "sat_collision_free": true,
+    "support_contact_valid": true,
+    "conservative_geometry": true
+  },
+  "camera": {
+    "camera_id": "cam_000",
+    "projection": "perspective",
+    "width": 256,
+    "height": 256,
+    "position_world_xyz": [4.2, 5.1, 6.7],
+    "rotation_xyzw": [0.12, 0.31, 0.04, 0.94],
+    "intrinsics": [
+      [238.5, 0.0, 127.5],
+      [0.0, 238.5, 127.5],
+      [0.0, 0.0, 1.0]
+    ],
+    "camera_to_world": [],
+    "world_to_camera": [],
+    "augmentation": {
+      "yaw_delta_deg": 4.2,
+      "pitch_delta_deg": -2.1,
+      "roll_delta_deg": 0.0,
+      "zoom_factor": 1.05
+    }
+  },
+  "heatmap": {
+    "coordinate_space": "camera_image",
+    "source_space": "3d_support_plane",
+    "resolution_hw": [256, 256],
+    "projected_peak_uv": [138.4, 176.2],
+    "projected_depth_m": 5.3,
+    "sigma_reference_pixels": 30.0,
+    "sigma_world_m": 0.82,
+    "normalization": "max",
+    "peak_value": 1.0,
+    "visible": true
+  },
+  "trajectory": {
+    "trajectory_id": "scene_000001_trajectory_000",
+    "step_index": 2,
+    "total_steps": 5,
+    "initial_removed_object_ids": [],
+    "placed_before_object_ids": [],
+    "remaining_after_object_ids": [],
+    "order": "footprint_desc"
+  },
+  "validation": {
+    "target_anchor_in_frame": true,
+    "support_visible": true,
+    "visibility_method": "exact_mesh_first_hit",
+    "heatmap_nonempty": true,
+    "projection_roundtrip_error_m": 0.004,
+    "heatmap_peak_error_px": 0.7,
+    "vlm_contract_valid": true
+  },
+  "provenance": {
+    "scene_json": "scenes/scene_000001.json",
+    "generator_version": "hap_dataset_v2",
+    "random_seed": 42,
+    "config_hash": "..."
+  }
+}
+```
+
+## 17. 状态、计数与恢复
+
+样本状态机：
+
+```text
+candidate
+-> geometry_ready
+-> text_pending
+-> complete
+```
+
+重试状态：
+
+```text
+geometry_retry
+camera_retry
+render_retry
+heatmap_retry
+text_retry
+```
+
+Phase 1 完成几何、相机、渲染、GT 和结构校验后写入 pending JSONL。Phase 2 完成文本校验后写入最终 JSONL。`complete` 记录构成最终 100K。
+
+每个 split 维护：
+
+```text
+attempted_candidates
+geometry_ready
+geometry_rejected
+camera_retry
+render_retry
+heatmap_retry
+instruction_spec_retry
+text_pending
+text_retry
+complete
+```
+
+样本文件采用临时文件、完整性校验和原子重命名。VLM 缓存、已完成 sample ID、split 计数器和随机状态定期持久化，实现两个阶段的断点恢复。
+
+## 18. 自动质量检查
+
+### 18.1 坐标闭环
+
+```text
+世界锚点
+-> 相机投影像素
+-> 像素射线与支撑面求交
+-> 恢复世界锚点
+```
+
+记录 `projection_roundtrip_error_m`。
+
+### 18.2 GT峰值
+
+相机热力图峰值与锚点投影像素对应，记录 `heatmap_peak_error_px`。
+
+### 18.3 几何抽检
+
+对热力图有效区域中的反投影锚点执行支撑包含和 SAT 复核，记录通过率。
+
+### 18.4 可见性
+
+first-hit 距离验证热力图有效区域与当前支撑平面的可见部分一致。
+
+### 18.5 Split
+
+train/val/test 的 `scene_name` 集合保持两两独立。
+
+### 18.6 文本
+
+正式记录满足：
+
+- `text.source = vlm_api`；
+- `text.status = valid`；
+- `instruction` 以 `Please place` 开头；
+- `expressed_relations` 覆盖结构化关系；
+- 引用实例来自允许集合；
+- 文本、结构、目标锚点和 GT 对应。
+
+## 19. 生产规模与1K标定
+
+RTX 4090、每个位姿一个相机扰动、Qwen API 并发 8 的生产预算：
+
+- 流水线运行时间：约 2–4 天；
+- 本地存储：约 20–50 GB；
+- API 图片上传流量：约 15–40 GB。
+
+正式生产前生成 1,000 条 `complete` 样本，记录：
+
+- 几何候选接受率；
+- SAT 平均耗时；
+- RGB 渲染平均耗时；
+- 支撑平面投影平均耗时；
+- API 平均延迟和 P95 延迟；
+- API 重试率；
+- 单样本平均文件大小。
+
+最终时间估算：
+
+```text
+T_100K = 100 * T_1K
+```
+
+## 20. 实施模块
+
+生成系统由以下模块组成：
+
+```text
+generate_data.py
+data_generator.py
+components/
+  scene_builder.py
+  support_resolver.py
+  placement_anchor.py
+  translation_augmenter.py
+  conservative_sat.py
+  perspective_renderer.py
+  support_plane_heatmap.py
+  camera_projector.py
+  relation_structurer.py
+  vlm_client.py
+  sample_saver.py
+```
+
+职责划分：
+
+| 模块 | 职责 |
+| --- | --- |
+| `scene_builder` | 场景、资产和房间结构 |
+| `support_resolver` | 支撑对象、支撑类型和支撑区域 |
+| `placement_anchor` | 锚点与物体原点变换 |
+| `translation_augmenter` | 原始位姿与支撑平面平移候选 |
+| `conservative_sat` | 支撑、边界和碰撞验证 |
+| `perspective_renderer` | 基础相机、相机增强和 RGB |
+| `support_plane_heatmap` | 3D 平面高斯与合法区域 |
+| `camera_projector` | 射线、平面交点、first-hit 和相机 GT |
+| `relation_structurer` | `instruction_spec` |
+| `vlm_client` | Phase 2 结构化语言生成与缓存 |
+| `sample_saver` | PNG、JSONL、manifest 和原子落盘 |
+
+实现顺序：
+
+```text
+支撑面与锚点
+-> SAT与平移增强
+-> 透视相机与RGB
+-> 支撑平面高斯与投影
+-> instruction_spec
+-> Phase 2 VLM
+-> JSONL与质量检查
+-> 1K标定
+-> 100K生产
+```

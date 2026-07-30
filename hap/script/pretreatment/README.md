@@ -45,8 +45,8 @@ python generate_data.py \
 - `data.model_dir`: 3D-FUTURE 模型文件目录
 - `data.metadata_dir`: 元数据 JSON 目录 (默认 `model_dir/../metadata`)
 - `data.output_dir`: 输出目录
-- `generation.image_size`: 图像分辨率 (默认 1024)
-- `generation.heatmap_sigma`: 高斯热力图 sigma (默认 15 像素)
+- `generation.image_size`: 图像分辨率 (默认 256)
+- `generation.heatmap_sigma`: 高斯热力图 sigma (默认 30 像素)
 - `generation.adaptive_sigma`: 是否使用物体尺寸自适应 sigma (默认 false)
 - `generation.max_object_nums`: 每个场景最多处理物体数 (默认 5)
 - `generation.trajectory.*`: 多物体逐步补全轨迹配置
@@ -293,7 +293,7 @@ from pathlib import Path
 dataset = HeatmapPlacementDataset(
     data_dir=Path("./output/heatmap_data"),
     split="train",
-    image_size=1024,
+    image_size=256,
     mask_size=256,
     normalize=True,
 )
