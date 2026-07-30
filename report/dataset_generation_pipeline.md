@@ -16,7 +16,7 @@ HAP-100K 从 3D-FRONT 场景和 3D-FUTURE 资产生成 100,000 个相机对齐�
 每条样本定义一个条件放置任务：
 
 - 输入：当前透视相机下的 `before RGB`、目标物体参考图和英文放置指令；
-- 输出：与 `before RGB` 像素对齐的 256×256 放置热力图；
+- 输出：与 `before RGB` 像素对齐的 512×512 放置热力图；
 - 监督中心：目标物体在支撑面上的放置或安装锚点；
 - 目标姿态：保持原始旋转和尺度，在支撑平面内进行平移；
 - 文本来源：train/val/test 统一使用 Qwen3.7-Max 多模态 API；
@@ -86,13 +86,13 @@ Matrix storage: row-major
 
 ## 4. 房间级数据划分
 
-场景使用固定随机种子 `42` 进行房间级划分：
+场景名称与固定随机种子 `42` 通过 SHA-256 形成稳定哈希值 `u∈[0,1)`，再进行房间级划分：
 
 ```text
 train 80% / val 10% / test 10%
 ```
 
-同一房间产生的轨迹步骤、原始位姿、平移增强和相机增强继承相同 split。`splits/train_scenes.txt`、`val_scenes.txt` 和 `test_scenes.txt` 保存完整房间清单。
+`u<0.8` 对应 train，`0.8≤u<0.9` 对应 val，`u≥0.9` 对应 test。该映射只取决于 `seed + scene_name`，因此完整生成、`--max-scenes` 标定和断点续跑对同一房间保持相同 split。同一房间产生的轨迹步骤、原始位姿、平移增强和相机增强继承相同 split。`splits/train_scenes.txt`、`val_scenes.txt` 和 `test_scenes.txt` 保存本次运行处理的房间清单。
 
 ## 5. 逐步场景补全
 
@@ -169,7 +169,7 @@ object_origin = placement_anchor + anchor_to_object_offset
 
 ## 7. 平移增强
 
-候选位姿集合由原始位姿和支撑平面内的平移位姿组成。目标旋转、尺度、资产和 `anchor_to_object_offset` 保持固定。
+候选位姿集合由 1 个原始位姿和最多 6 个支撑平面内的平移位姿组成。目标旋转、尺度、资产和 `anchor_to_object_offset` 保持固定。每个目标最多执行 192 次确定性采样尝试，以收集满足几何约束和最小间隔的增强位置。
 
 ### 7.1 原始位姿
 
@@ -249,7 +249,7 @@ movement_rule_valid = true
 ```yaml
 camera:
   projection: perspective
-  image_size: 256
+  image_size: 512
   variants_per_pose: 1
   position_mode: fixed_base
   rotation_jitter:
@@ -265,16 +265,16 @@ camera:
 ```text
 fx_aug = zoom_factor * fx_base
 fy_aug = zoom_factor * fy_base
-cx = cy = 127.5
+cx = cy = 255.5
 ```
 
-同一条样本的 `before`、`after` 和 GT 使用相同的相机内外参。相机采样器选择锚点在画面内、支撑区域可见且参照物清晰的扰动参数。
+同一目标的原始位姿和平移候选共享相机参数、`before RGB` 与 `before depth`；每个候选独立渲染 `after RGB` 并投影 GT。同一条样本的 `before`、`after` 和 GT 使用相同的相机内外参。相机采样器选择锚点在画面内、支撑区域可见且参照物清晰的扰动参数。
 
 正式样本保存：
 
-- 256×256 `before RGB`；
-- 256×256 `after RGB`；
-- 256×256 `object RGB`。
+- 512×512 `before RGB`；
+- 512×512 `after RGB`；
+- 384×384 `object RGB`。
 
 ## 10. 3D 支撑平面高斯
 
@@ -284,13 +284,17 @@ cx = cy = 127.5
 G(s,t) = exp(-((s-s0)^2 + (t-t0)^2) / (2*sigma_m^2))
 ```
 
-参考分辨率和高斯参数：
+高斯采用真实米制截断直径：
 
 ```text
-heatmap_resolution = 256
-sigma_reference_pixels = 30
-sigma_m = 30 * canonical_plane_scale / 256
+heatmap_resolution = 512
+diameter_m = 0.30
+radius_m = diameter_m / 2 = 0.15
+truncate_sigma = 3
+sigma_m = radius_m / truncate_sigma = 0.05
 ```
+
+令 `r_m = sqrt((s-s0)^2 + (t-t0)^2)`。当 `r_m > radius_m` 时高斯值为零。图像像素仅用于相机射线采样，GT 尺寸由支撑平面中的米制距离决定。
 
 世界支撑平面合法区域：
 
@@ -316,9 +320,9 @@ else:
     camera_heatmap[v, u] = 0
 ```
 
-`visible_from_camera` 使用完整 `before` 场景 mesh 的精确 first-hit 距离执行可见性门控。支撑平面覆盖地板、物体表面、墙面和天花板。
+`visible_from_camera` 使用完整 `before` 场景的 depth first-hit 距离执行可见性门控。目标锚点投影深度与场景 first-hit 深度的误差位于 `visibility_tolerance_m` 内时，`target_anchor_unoccluded=true`；其他物体先命中射线时，该候选进入 `occlusion_retry`。支撑平面覆盖地板、物体表面、墙面和天花板。
 
-相机热力图按最大值归一化，并保存为 256×256 uint8 PNG。透视投影自然产生随视角、距离和支撑面方向变化的高斯形状。
+相机热力图按最大值归一化，并保存为 512×512 uint8 PNG。透视投影自然产生随视角、距离和支撑面方向变化的高斯形状。
 
 ## 12. Phase 1 文本结构
 
@@ -477,9 +481,10 @@ heatmap_data/
 
 | 内容 | 格式 |
 | --- | --- |
-| before / after / object | 256×256 RGB PNG |
-| GT 热力图 | 256×256 uint8 PNG，范围 0–255 |
-| 相机合法位置 mask | 256×256 二值 PNG |
+| before / after | 512×512 RGB PNG |
+| object | 384×384 RGB PNG |
+| GT 热力图 | 512×512 uint8 PNG，范围 0–255 |
+| 相机合法位置 mask | 512×512 二值 PNG |
 | Phase 1 索引 | `metadata.pending.jsonl` |
 | Phase 2 最终索引 | `metadata.jsonl` |
 | Phase 2 重试索引 | `metadata.retry.jsonl` |
@@ -497,14 +502,19 @@ heatmap_data/
     "test": 10000
   },
   "image": {
-    "width": 256,
-    "height": 256,
+    "scene_resolution_hw": [512, 512],
+    "object_resolution_hw": [384, 384],
+    "heatmap_resolution_hw": [512, 512],
     "color_space": "RGB"
   },
   "heatmap": {
     "coordinate_space": "camera_image",
     "source": "projected_3d_support_plane",
-    "sigma_reference_pixels": 30.0,
+    "diameter_m": 0.30,
+    "radius_m": 0.15,
+    "sigma_m": 0.05,
+    "truncate_sigma": 3.0,
+    "diameter_definition": "support_plane_metric_cutoff",
     "normalization": "max",
     "storage": "uint8_png"
   },
@@ -529,6 +539,7 @@ heatmap_data/
   "split_policy": {
     "unit": "scene",
     "room_disjoint": true,
+    "assignment": "stable_scene_hash",
     "seed": 42
   },
   "text": {
@@ -655,13 +666,13 @@ heatmap_data/
   "camera": {
     "camera_id": "cam_000",
     "projection": "perspective",
-    "width": 256,
-    "height": 256,
+    "width": 512,
+    "height": 512,
     "position_world_xyz": [4.2, 5.1, 6.7],
     "rotation_xyzw": [0.12, 0.31, 0.04, 0.94],
     "intrinsics": [
-      [238.5, 0.0, 127.5],
-      [0.0, 238.5, 127.5],
+      [477.0, 0.0, 255.5],
+      [0.0, 477.0, 255.5],
       [0.0, 0.0, 1.0]
     ],
     "camera_to_world": [],
@@ -676,11 +687,14 @@ heatmap_data/
   "heatmap": {
     "coordinate_space": "camera_image",
     "source_space": "3d_support_plane",
-    "resolution_hw": [256, 256],
-    "projected_peak_uv": [138.4, 176.2],
+    "resolution_hw": [512, 512],
+    "projected_peak_uv": [276.8, 352.4],
     "projected_depth_m": 5.3,
-    "sigma_reference_pixels": 30.0,
-    "sigma_world_m": 0.82,
+    "diameter_m": 0.30,
+    "radius_m": 0.15,
+    "sigma_world_m": 0.05,
+    "truncate_sigma": 3.0,
+    "diameter_definition": "support_plane_metric_cutoff",
     "normalization": "max",
     "peak_value": 1.0,
     "visible": true
@@ -697,7 +711,10 @@ heatmap_data/
   "validation": {
     "target_anchor_in_frame": true,
     "support_visible": true,
-    "visibility_method": "exact_mesh_first_hit",
+    "target_anchor_unoccluded": true,
+    "anchor_scene_depth_m": 5.28,
+    "anchor_depth_error_m": 0.02,
+    "visibility_method": "depth_first_hit",
     "heatmap_nonempty": true,
     "projection_roundtrip_error_m": 0.004,
     "heatmap_peak_error_px": 0.7,

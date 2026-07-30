@@ -1,0 +1,191 @@
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+
+import numpy as np
+import trimesh
+
+
+SCRIPT_DIR = Path(__file__).resolve().parents[1] / "script"
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from pretreatment.components.conservative_sat import ConservativeSATValidator  # noqa: E402
+from pretreatment.components.perspective_renderer import CameraSpec, look_at_pose  # noqa: E402
+from pretreatment.components.support_plane_heatmap import SupportPlaneHeatmapGenerator  # noqa: E402
+from pretreatment.components.support_resolver import SupportResolver  # noqa: E402
+from pretreatment.components.translation_augmenter import TranslationAugmenter  # noqa: E402
+
+
+def _object(name, position, size=(0.5, 0.5, 0.5), description="chair", on_floor=True):
+    return SimpleNamespace(
+        instance_id=0,
+        geom_name=name,
+        jid=name,
+        model_id=name,
+        desc=description,
+        pos=list(position),
+        rot=[0.0, 0.0, 0.0, 1.0],
+        size=list(size),
+        mesh=trimesh.creation.box(extents=size),
+        is_on_floor=on_floor,
+    )
+
+
+def _room():
+    return [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0], [0.0, 0.0, 4.0]]
+
+
+def test_conservative_sat_rejects_collision_and_accepts_free_translation():
+    target = _object("target", (1.0, 0.25, 1.0))
+    obstacle = _object("obstacle", (2.0, 0.25, 2.0))
+    support, _ = SupportResolver().resolve(target, [target, obstacle], _room())
+    validator = ConservativeSATValidator()
+    room_polygon = np.asarray(_room())[:, [0, 2]]
+    assert validator.validate(target, (1.0, 0.25, 1.0), support, room_polygon, [obstacle]).valid
+    assert not validator.validate(target, (2.0, 0.25, 2.0), support, room_polygon, [obstacle]).sat_collision_free
+
+
+def test_wall_translation_preserves_wall_height_and_rotation():
+    target = _object("picture", (0.05, 1.4, 2.0), size=(0.1, 0.8, 0.8), description="wall picture", on_floor=False)
+    resolver = SupportResolver(wall_distance=0.25)
+    support, anchor = resolver.resolve(target, [target], _room())
+    assert support.type == "wall"
+    augmenter = TranslationAugmenter(
+        ConservativeSATValidator(),
+        translations_per_object=1,
+        min_translation_m=0.2,
+        min_pair_distance_m=0.2,
+    )
+    candidates = augmenter.generate(
+        target, support, anchor, np.asarray(_room())[:, [0, 2]], [], np.random.default_rng(4)
+    )
+    assert candidates
+    assert all(abs(item.anchor_local_st[1] - anchor.local_st[1]) < 1e-8 for item in candidates)
+    assert all(item.augmentation_metadata("parent")["rotation_changed"] is False for item in candidates)
+
+
+def test_floor_object_touching_wall_translates_along_same_wall():
+    target = _object("sofa", (0.3, 0.25, 2.0), size=(0.6, 0.5, 0.8), description="sofa", on_floor=True)
+    resolver = SupportResolver(wall_distance=0.1)
+    support, anchor = resolver.resolve(target, [target], _room())
+    motion_wall = resolver.floor_object_wall_constraint(target, _room())
+    assert support.type == "floor"
+    assert motion_wall is not None
+    augmenter = TranslationAugmenter(
+        ConservativeSATValidator(), translations_per_object=1,
+        min_translation_m=0.2, min_pair_distance_m=0.2,
+    )
+    candidates = augmenter.generate(
+        target, support, anchor, np.asarray(_room())[:, [0, 2]], [],
+        np.random.default_rng(8), motion_wall=motion_wall,
+    )
+    moved = [item for item in candidates if not item.is_original_pose]
+    assert moved and moved[0].type == "wall_translation"
+    assert moved[0].augmentation_id == "aug_001"
+    assert moved[0].wall_surface_id == motion_wall.surface_id
+    normal_motion = np.asarray(moved[0].translation_world_xyz) @ motion_wall.normal_array
+    assert abs(normal_motion) < 1e-8
+
+
+def test_perspective_camera_projects_look_target_to_image_center():
+    position = np.array([3.0, 3.0, 3.0])
+    target = np.array([0.0, 0.0, 0.0])
+    camera = CameraSpec(
+        camera_id="cam_000",
+        width=256,
+        height=256,
+        fx=220.0,
+        fy=220.0,
+        cx=127.5,
+        cy=127.5,
+        camera_to_world=look_at_pose(position, target),
+    )
+    uv, depth = camera.project(target[None, :])
+    assert depth[0] > 0
+    assert np.allclose(uv[0], [127.5, 127.5], atol=1e-6)
+
+
+def test_support_plane_gaussian_projects_into_camera_coordinates():
+    support = SupportResolver().floor_plane(_room())
+    anchor = np.array([2.0, 0.0, 2.0])
+    position = np.array([5.0, 5.0, 5.0])
+    camera = CameraSpec(
+        camera_id="cam_000",
+        width=256,
+        height=256,
+        fx=220.0,
+        fy=220.0,
+        cx=127.5,
+        cy=127.5,
+        camera_to_world=look_at_pose(position, anchor),
+    )
+    origins, directions = camera.pixel_rays()
+    denominator = directions @ support.normal_array
+    distance = ((support.origin_array - origins) @ support.normal_array) / denominator
+    points = origins + distance[..., None] * directions
+    homogeneous = np.concatenate((points, np.ones((*points.shape[:2], 1))), axis=-1)
+    camera_points = homogeneous @ camera.world_to_camera.T
+    depth = -camera_points[..., 2]
+    depth[(distance <= 0) | ~np.isfinite(distance)] = 0
+    generator = SupportPlaneHeatmapGenerator(
+        heatmap_size=256,
+        diameter_m=0.30,
+        truncate_sigma=3.0,
+        validity_grid_size=24,
+    )
+    context = generator.prepare_projection(support, camera, depth)
+    result = generator.generate(
+        support, anchor, camera, projection_context=context
+    )
+    assert result.visible
+    assert result.anchor_unoccluded
+    assert np.isclose(result.diameter_m, 0.30)
+    assert np.isclose(result.radius_m, 0.15)
+    assert np.isclose(result.sigma_world_m, 0.05)
+    anchor_st = support.world_to_local(anchor)
+    metric_distance = np.sqrt(
+        (context.s - anchor_st[0]) ** 2 + (context.t - anchor_st[1]) ** 2
+    )
+    assert np.all(result.heatmap[metric_distance > result.radius_m] == 0)
+    assert np.isclose(result.heatmap.max(), 1.0)
+    row, col = np.unravel_index(np.argmax(result.heatmap), result.heatmap.shape)
+    error = np.linalg.norm(np.array([col, row]) - np.asarray(result.projected_peak_uv))
+    assert error < 4.0, (row, col, result.projected_peak_uv, error)
+
+
+def test_support_plane_gaussian_rejects_occluded_anchor():
+    support = SupportResolver().floor_plane(_room())
+    anchor = np.array([2.0, 0.0, 2.0])
+    camera = CameraSpec(
+        camera_id="cam_000",
+        width=128,
+        height=128,
+        fx=110.0,
+        fy=110.0,
+        cx=63.5,
+        cy=63.5,
+        camera_to_world=look_at_pose(np.array([5.0, 5.0, 5.0]), anchor),
+    )
+    origins, directions = camera.pixel_rays()
+    denominator = directions @ support.normal_array
+    distance = ((support.origin_array - origins) @ support.normal_array) / denominator
+    points = origins + distance[..., None] * directions
+    homogeneous = np.concatenate((points, np.ones((*points.shape[:2], 1))), axis=-1)
+    camera_points = homogeneous @ camera.world_to_camera.T
+    depth = -camera_points[..., 2]
+    depth[(distance <= 0) | ~np.isfinite(distance)] = 0
+    uv, anchor_depth = camera.project(anchor[None, :])
+    col, row = map(lambda value: int(round(value)), uv[0])
+    depth[row, col] = anchor_depth[0] - 0.5
+
+    result = SupportPlaneHeatmapGenerator(
+        heatmap_size=128,
+        diameter_m=0.30,
+        truncate_sigma=3.0,
+        validity_grid_size=24,
+        visibility_tolerance_m=0.08,
+    ).generate(support, anchor, camera, depth)
+    assert not result.anchor_unoccluded
+    assert not result.visible
+    assert result.anchor_depth_error_m > 0.08

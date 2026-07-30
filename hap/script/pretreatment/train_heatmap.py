@@ -1,16 +1,17 @@
 ﻿"""
 SceneReVis 鐑姏鍥炬斁缃ā鍨嬭缁冭剼鏈?
 璁粌鏁版嵁鏍煎紡 (鐢?generate_data.py 鐢熸垚):
-  {data_dir}/{split}/{split}.json
+  {data_dir}/{split}/metadata.jsonl
   姣忎釜鏍锋湰:
     {
       "sample_id": "obj_xxx",
-      "scene_dir": "train/scene_001",
-      "plane_image_path": "plane_images/obj_xxx.png",
-      "mask_path": "masks/obj_xxx_mask.png",
-      "object_image_path": "object_images/obj_xxx_object.png",
-      "object_desc": "a wooden chair",
-      "split": "train"
+      "generation_status": "complete",
+      "paths": {
+        "before_rgb": "scene_001/before_images/sample.png",
+        "object_rgb": "scene_001/object_images/sample.png",
+        "heatmap": "scene_001/heatmaps/sample.png"
+      },
+      "text": {"instruction": "Please place ..."}
     }
 
 鐢ㄦ硶:
@@ -82,11 +83,16 @@ class HeatmapDataset(Dataset):
         )
         self.object_image_size = object_image_size or image_size
 
-        json_path = self.data_dir / split / f"{split}.json"
-        with open(json_path, 'r', encoding='utf-8') as f:
-            self.samples = json.load(f)
+        self.split_dir = self.data_dir / split
+        metadata_path = self.split_dir / "metadata.jsonl"
+        self.samples = []
+        with open(metadata_path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                sample = json.loads(line)
+                if sample.get("generation_status") == "complete" and sample.get("validation", {}).get("vlm_contract_valid"):
+                    self.samples.append(sample)
 
-        logging.info(f"Loaded {len(self.samples)} samples from {json_path}")
+        logging.info(f"Loaded {len(self.samples)} samples from {metadata_path}")
 
         # 鍥惧儚棰勫鐞?(SigLIP 鏍囧噯)
         # 娉ㄦ剰锛氬浘鍍忎細琚?resize 鍒?image_size (榛樿 384锛屽尮閰?SigLIP 杈撳叆)
@@ -101,24 +107,22 @@ class HeatmapDataset(Dataset):
 
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         sample = self.samples[idx]
-        scene_dir = self.data_dir / sample["scene_dir"]
-
-        room_path = scene_dir / sample["plane_image_path"]
+        room_path = self.split_dir / sample["paths"]["before_rgb"]
         room_img = Image.open(room_path).convert("RGB")
         room_tensor = self.room_transform(room_img)
 
         # 鍔犺浇鐗╀綋鍙傝€冨浘
-        object_path = scene_dir / sample["object_image_path"]
+        object_path = self.split_dir / sample["paths"]["object_rgb"]
         object_img = Image.open(object_path).convert("RGB")
         object_tensor = self.object_transform(object_img)
 
         # 鍔犺浇 GT 鐑姏鍥?(mask)
-        mask_path = scene_dir / sample["mask_path"]
+        mask_path = self.split_dir / sample["paths"]["heatmap"]
         mask_img = Image.open(mask_path).convert("L")
         mask_tensor = T.functional.to_tensor(mask_img)  # [1, H, W], 鍊煎煙 [0, 1]
 
         # 鏂囨湰鎻忚堪
-        object_desc = sample["object_desc"]
+        object_desc = sample["text"]["instruction"]
 
         result = {
             "room_image": room_tensor,       # [3, H, W]
@@ -128,10 +132,11 @@ class HeatmapDataset(Dataset):
             "sample_id": sample["sample_id"],
         }
 
-        # 閫忎紶鏂板鐨勫彲閫夊厓鏁版嵁瀛楁 (scene_name, removed_object, text_source)
-        for key in ("scene_name", "removed_object", "text_source"):
-            if key in sample:
-                result[key] = sample[key]
+        # Keep camera, support, and target metadata available to evaluation code.
+        result["scene_name"] = sample["scene_name"]
+        result["camera"] = sample["camera"]
+        result["support"] = sample["support"]
+        result["target"] = sample["target"]
 
         return result
 
@@ -146,7 +151,7 @@ def heatmap_collate_fn(batch: List[Dict]) -> Dict:
         "sample_id": [item["sample_id"] for item in batch],
     }
 
-    for key in ("scene_name", "removed_object", "text_source"):
+    for key in ("scene_name", "camera", "support", "target"):
         if any(key in item for item in batch):
             result[key] = [item.get(key) for item in batch]
 
@@ -409,12 +414,14 @@ def main():
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="Weight decay")
     parser.add_argument("--num_workers", type=int, default=4, help="DataLoader worker count")
     parser.add_argument("--image_size", type=int, default=384, help="Image resolution for SigLIP inputs")
+    parser.add_argument("--heatmap_res", type=int, default=512,
+                       help="Camera-aligned heatmap output resolution")
     parser.add_argument("--resume", type=str, default=None, help="Checkpoint path to resume from")
     parser.add_argument("--log_interval", type=int, default=10, help="Logging interval")
     parser.add_argument("--pos_weight", type=float, default=10.0,
                        help="GT heatmap positive-region BCE weight")
     parser.add_argument("--peak_tolerance", type=float, default=32.0,
-                       help="Peak accuracy tolerance in 256x256 heatmap pixels")
+                       help="Peak accuracy tolerance in output heatmap pixels")
     parser.add_argument("--peak_window", type=int, default=200,
                        help="Recent sample window for train progress peak/distance diagnostics")
     parser.add_argument("--lr_scheduler", type=str, default="step_cosine",
@@ -510,7 +517,7 @@ def main():
 
     # 妯″瀷
     model = PlacementHeatmap(
-        heatmap_res=256,
+        heatmap_res=args.heatmap_res,
         room_encoder=args.room_encoder,
         dino_model=args.dino_model,
         hidden_dim=args.hidden_dim,

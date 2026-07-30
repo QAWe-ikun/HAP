@@ -169,11 +169,17 @@ The two-way decoder lets target object and text tokens query the scene layout wh
 
 ### 4.3 Heatmap Supervision
 
-For each training sample, the ground-truth object center is projected from 3D world coordinates into the calibrated observation image. A Gaussian target heatmap is generated around the projected center:
+For each training sample, we define the ground-truth placement anchor on its metric 3D support plane. Let $(s_0,t_0)$ be the anchor in an orthonormal support-plane basis and let $r_m(s,t)$ denote metric planar distance. We use a $0.30$ m cutoff diameter and a three-standard-deviation truncation, giving $R_m=0.15$ m and $\sigma_m=0.05$ m:
 
 $$
-Y(u,v)=\exp\!\left(-\frac{\lVert[u,v]-u_{\mathrm{gt}}\rVert_2^2}{2\sigma^2}\right).
+G(s,t)=
+\begin{cases}
+\exp\!\left(-\frac{r_m(s,t)^2}{2\sigma_m^2}\right), & r_m(s,t)\le R_m,\\
+0, & r_m(s,t)>R_m.
+\end{cases}
 $$
+
+Each pixel ray is intersected with the support plane, and the metric Gaussian is sampled at that first visible intersection. We multiply it by the fixed-rotation footprint-validity mask and the depth first-hit visibility mask. In particular, the projected target anchor is accepted only when its scene first-hit depth agrees with the anchor depth within the visibility tolerance, so anchors occluded by other objects are excluded. The resulting camera-aligned supervision is stored at $512\times512$ resolution.
 
 The model is trained with weighted binary cross entropy:
 

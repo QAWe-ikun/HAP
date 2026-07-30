@@ -1,138 +1,66 @@
-"""Verify coordinate consistency: renderer <-> heatmap_generator <-> placement_mask"""
-import sys
-import os
-sys.path.insert(0, os.getcwd())
+#!/usr/bin/env python3
+"""Verify HAP-100K v2 camera/heatmap alignment from completed metadata."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
 
 import numpy as np
-
-# ---- From renderer.py: actual pixel mapping (camera right=[1,0,0], up=[0,0,-1]) ----
-def renderer_pixel_mapping(world_x, world_z, cx, cz, ortho_scale, image_size):
-    """Actual pixel mapping from camera pose (world X -> col, world Z -> row)"""
-    col = ((world_x - cx) / ortho_scale + 0.5) * image_size
-    row = ((world_z - cz) / ortho_scale + 0.5) * image_size  # row 0 = min Z
-    return row, col
-
-# ---- From heatmap_generator.py ----
-def heatmap_world_to_pixel(world_x, world_z, cx, cz, ortho_scale, image_size):
-    pixel_col = ((world_x - cx) / ortho_scale + 0.5) * image_size
-    pixel_row = ((world_z - cz) / ortho_scale + 0.5) * image_size  # row 0 = min Z
-    return pixel_row, pixel_col
-
-# ---- From placement_mask.py ----
-def mask_grid_to_world(gi, gj, cx, cz, ortho_scale, heatmap_res):
-    x = cx + ((gj + 0.5) / heatmap_res - 0.5) * ortho_scale
-    z = cz + ((gi + 0.5) / heatmap_res - 0.5) * ortho_scale  # gi 0 = min Z
-    return x, z
-
-def mask_world_to_grid(x, z, cx, cz, ortho_scale, heatmap_res):
-    gj_cont = (x - cx) / ortho_scale * heatmap_res + heatmap_res / 2 - 0.5
-    gi_cont = (z - cz) / ortho_scale * heatmap_res + heatmap_res / 2 - 0.5  # z -> gi
-    return int(round(gi_cont)), int(round(gj_cont))
+from PIL import Image
 
 
-# ---- Test setup ----
-bounds_bottom = [[-3, 0, -2], [3, 0, -2], [3, 0, 4], [-3, 0, 4]]
-bounds = np.array(bounds_bottom)
-xs, zs = bounds[:, 0], bounds[:, 2]
-cx = (xs.min() + xs.max()) / 2
-cz = (zs.min() + zs.max()) / 2
-span = max(xs.max() - xs.min(), zs.max() - zs.min(), 1.0)
-ortho_scale = span * 1.2
+def verify_split(data_dir: Path, split: str, limit: int | None = None) -> dict:
+    split_dir = data_dir / split
+    metadata_path = split_dir / "metadata.jsonl"
+    records = []
+    with open(metadata_path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            record = json.loads(line)
+            if record.get("generation_status") == "complete":
+                records.append(record)
+            if limit is not None and len(records) >= limit:
+                break
+    errors = []
+    peak_errors = []
+    for record in records:
+        heatmap_path = split_dir / record["paths"]["heatmap"]
+        before_path = split_dir / record["paths"]["before_rgb"]
+        heatmap = np.asarray(Image.open(heatmap_path).convert("L"), dtype=np.float32) / 255.0
+        before = Image.open(before_path)
+        expected = tuple(record["heatmap"]["resolution_hw"])[::-1]
+        if heatmap.shape[::-1] != expected or before.size != expected:
+            errors.append((record["sample_id"], "resolution"))
+            continue
+        if float(heatmap.max()) <= 0:
+            errors.append((record["sample_id"], "empty_heatmap"))
+            continue
+        row, col = np.unravel_index(np.argmax(heatmap), heatmap.shape)
+        u, v = record["heatmap"]["projected_peak_uv"]
+        peak_errors.append(float(np.hypot(col - u, row - v)))
+    return {
+        "split": split,
+        "checked": len(records),
+        "errors": errors,
+        "mean_peak_error_px": float(np.mean(peak_errors)) if peak_errors else None,
+        "max_peak_error_px": float(np.max(peak_errors)) if peak_errors else None,
+    }
 
-print(f"Room params: cx={cx}, cz={cz}, ortho_scale={ortho_scale}")
 
-image_size = 256
-heatmap_res = 256
-all_pass = True
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--splits", default="train,val,test")
+    parser.add_argument("--limit", type=int)
+    args = parser.parse_args()
+    reports = [
+        verify_split(args.data_dir, split.strip(), args.limit)
+        for split in args.splits.split(",") if split.strip()
+    ]
+    print(json.dumps(reports, ensure_ascii=False, indent=2))
+    if any(report["errors"] for report in reports):
+        raise SystemExit(1)
 
-def check(name, condition):
-    global all_pass
-    status = "OK" if condition else "FAIL"
-    if not condition:
-        all_pass = False
-    print(f"  [{status}] {name}")
 
-print("\n" + "=" * 60)
-print("TEST 1: Renderer vs HeatmapGenerator pixel mapping")
-print("=" * 60)
-
-for tx, tz in [(1.5, 2.0), (-2.0, -1.0), (0.0, 0.0), (3.0, 4.0), (-3.0, -2.0)]:
-    r_row, r_col = renderer_pixel_mapping(tx, tz, cx, cz, ortho_scale, image_size)
-    h_row, h_col = heatmap_world_to_pixel(tx, tz, cx, cz, ortho_scale, image_size)
-    match = abs(r_row - h_row) < 0.01 and abs(r_col - h_col) < 0.01
-    check(f"({tx:+.1f},{tz:+.1f}) r=({r_row:.1f},{r_col:.1f}) h=({h_row:.1f},{h_col:.1f})", match)
-
-print("\n" + "=" * 60)
-print("TEST 2: Image convention: row 0=min_Z (top), col 0=min_X (left)")
-print("=" * 60)
-
-x_max = cx + ortho_scale / 2
-x_min = cx - ortho_scale / 2
-z_max = cz + ortho_scale / 2
-z_min = cz - ortho_scale / 2
-cell = ortho_scale / heatmap_res
-
-x_r0c0, z_r0c0 = mask_grid_to_world(0, 0, cx, cz, ortho_scale, heatmap_res)
-x_rNcN, z_rNcN = mask_grid_to_world(heatmap_res-1, heatmap_res-1, cx, cz, ortho_scale, heatmap_res)
-
-check(f"row=0 -> z={z_r0c0:.4f} (expect ~{z_min+cell/2:.4f})", z_r0c0 < cz)
-check(f"row=N -> z={z_rNcN:.4f} (expect ~{z_max-cell/2:.4f})", z_rNcN > cz)
-check(f"col=0 -> x={x_r0c0:.4f} (expect ~{x_min+cell/2:.4f})", x_r0c0 < cx)
-check(f"col=N -> x={x_rNcN:.4f} (expect ~{x_max-cell/2:.4f})", x_rNcN > cx)
-
-print("\n" + "=" * 60)
-print("TEST 3: grid_to_world <-> world_to_grid roundtrip")
-print("=" * 60)
-
-for gi, gj in [(0, 0), (128, 128), (255, 0), (0, 255), (100, 200)]:
-    x, z = mask_grid_to_world(gi, gj, cx, cz, ortho_scale, heatmap_res)
-    gi2, gj2 = mask_world_to_grid(x, z, cx, cz, ortho_scale, heatmap_res)
-    check(f"({gi},{gj}) -> ({x:.4f},{z:.4f}) -> ({gi2},{gj2})", gi == gi2 and gj == gj2)
-
-print("\n" + "=" * 60)
-print("TEST 4: HeatmapGen (scaled) matches PlacementMask grid")
-print("=" * 60)
-
-scale = heatmap_res / image_size
-for tx, tz in [(1.5, 2.0), (-2.0, -1.0), (0.0, 0.0)]:
-    h_row, h_col = heatmap_world_to_pixel(tx, tz, cx, cz, ortho_scale, image_size)
-    m_gi, m_gj = mask_world_to_grid(tx, tz, cx, cz, ortho_scale, heatmap_res)
-    s_row = h_row * scale
-    s_col = h_col * scale
-    err_r = abs(s_row - m_gi)
-    err_c = abs(s_col - m_gj)
-    check(f"({tx:+.1f},{tz:+.1f}) hm_scaled=({s_row:.2f},{s_col:.2f}) mask=({m_gi},{m_gj}) err=({err_r:.2f},{err_c:.2f})",
-          err_r < 1.0 and err_c < 1.0)
-
-print("\n" + "=" * 60)
-print("TEST 5: Heatmap peak aligns with renderer pixel")
-print("=" * 60)
-
-def gen_heatmap(tx, tz, bounds_bottom, image_size, sigma=30.0):
-    bounds = np.array(bounds_bottom)
-    xs, zs = bounds[:, 0], bounds[:, 2]
-    cx_ = (xs.min() + xs.max()) / 2
-    cz_ = (zs.min() + zs.max()) / 2
-    span_ = max(xs.max() - xs.min(), zs.max() - zs.min(), 1.0)
-    os_ = span_ * 1.2
-    peak_col = ((tx - cx_) / os_ + 0.5) * image_size
-    peak_row = ((tz - cz_) / os_ + 0.5) * image_size  # row 0 = min Z
-    rc, cc = np.ogrid[:image_size, :image_size]
-    hm = np.exp(-((rc - peak_row)**2 + (cc - peak_col)**2) / (2 * sigma**2))
-    return hm / hm.max()
-
-for tx, tz in [(1.5, 2.0), (-2.0, -1.0), (0.0, 0.0)]:
-    hm = gen_heatmap(tx, tz, bounds_bottom, image_size)
-    peak = np.unravel_index(np.argmax(hm), hm.shape)
-    r_row, r_col = renderer_pixel_mapping(tx, tz, cx, cz, ortho_scale, image_size)
-    err_r = abs(peak[0] - r_row)
-    err_c = abs(peak[1] - r_col)
-    check(f"({tx:+.1f},{tz:+.1f}) peak=({peak[0]},{peak[1]}) renderer=({r_row:.1f},{r_col:.1f}) err=({err_r:.2f},{err_c:.2f})",
-          err_r < 1 and err_c < 1)
-
-print("\n" + "=" * 60)
-if all_pass:
-    print("ALL TESTS PASSED!")
-else:
-    print("SOME TESTS FAILED!")
-print("=" * 60)
+if __name__ == "__main__":
+    main()
