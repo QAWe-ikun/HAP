@@ -54,6 +54,20 @@ class CameraSpec:
     pitch_delta_deg: float = 0.0
     roll_delta_deg: float = 0.0
     zoom_factor: float = 1.0
+    orbit_azimuth_deg: float = 45.0
+    framing_mode: str = "calibrated"
+    focus_world_xyz: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    focus_offset_world_xyz: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    camera_distance_m: float = 0.0
+    room_bbox_coverage_ratio: float = 0.0
+    room_bbox_uv: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    room_bbox_exceeds_image: bool = False
+    room_bbox_diagonal_outside: bool = False
+    room_bbox_outside_diagonal: str = ""
+    room_bbox_diagonal_uv: Tuple[Tuple[float, float], Tuple[float, float]] = (
+        (0.0, 0.0),
+        (0.0, 0.0),
+    )
 
     @property
     def world_to_camera(self) -> np.ndarray:
@@ -107,6 +121,19 @@ class CameraSpec:
                 "pitch_delta_deg": self.pitch_delta_deg,
                 "roll_delta_deg": self.roll_delta_deg,
                 "zoom_factor": self.zoom_factor,
+                "orbit_azimuth_deg": self.orbit_azimuth_deg,
+            },
+            "framing": {
+                "mode": self.framing_mode,
+                "focus_world_xyz": list(self.focus_world_xyz),
+                "focus_offset_world_xyz": list(self.focus_offset_world_xyz),
+                "camera_distance_m": self.camera_distance_m,
+                "room_bbox_coverage_ratio": self.room_bbox_coverage_ratio,
+                "room_bbox_uv": list(self.room_bbox_uv),
+                "room_bbox_exceeds_image": self.room_bbox_exceeds_image,
+                "room_bbox_diagonal_outside": self.room_bbox_diagonal_outside,
+                "room_bbox_outside_diagonal": self.room_bbox_outside_diagonal,
+                "room_bbox_diagonal_uv": [list(point) for point in self.room_bbox_diagonal_uv],
             },
         }
 
@@ -120,6 +147,9 @@ class PerspectiveRenderer:
         pitch_jitter_degrees: Tuple[float, float] = (-5.0, 5.0),
         roll_jitter_degrees: Tuple[float, float] = (-2.0, 2.0),
         zoom_jitter: Tuple[float, float] = (0.9, 1.1),
+        room_height: float = 2.8,
+        room_bbox_coverage_ratio: float = 1.15,
+        focus_jitter_ratio: float = 0.18,
     ):
         self.image_size = int(image_size)
         self.vertical_fov_degrees = float(vertical_fov_degrees)
@@ -127,46 +157,199 @@ class PerspectiveRenderer:
         self.pitch_jitter_degrees = tuple(map(float, pitch_jitter_degrees))
         self.roll_jitter_degrees = tuple(map(float, roll_jitter_degrees))
         self.zoom_jitter = tuple(map(float, zoom_jitter))
+        self.room_height = float(room_height)
+        self.room_bbox_coverage_ratio = float(room_bbox_coverage_ratio)
+        self.focus_jitter_ratio = float(focus_jitter_ratio)
+        if self.room_bbox_coverage_ratio <= 1.0:
+            raise ValueError("room_bbox_coverage_ratio must exceed 1.0")
+        if not 0.0 <= self.focus_jitter_ratio <= 0.5:
+            raise ValueError("focus_jitter_ratio must be in [0, 0.5]")
+
+    def _room_bbox_corners(self, bounds_bottom: Sequence[Sequence[float]]) -> np.ndarray:
+        bounds = np.asarray(bounds_bottom, dtype=np.float64)
+        floor_y = float(np.median(bounds[:, 1]))
+        floor = bounds.copy()
+        floor[:, 1] = floor_y
+        ceiling = floor.copy()
+        ceiling[:, 1] = floor_y + self.room_height
+        return np.concatenate((floor, ceiling), axis=0)
+
+    @staticmethod
+    def _bbox_projection(camera: CameraSpec, corners: np.ndarray) -> Tuple[float, Tuple[float, float, float, float]]:
+        uv, depth = camera.project(corners)
+        if np.any(depth <= 0.03) or not np.all(np.isfinite(uv)):
+            return float("inf"), (-float("inf"), -float("inf"), float("inf"), float("inf"))
+        u_min, v_min = uv.min(axis=0)
+        u_max, v_max = uv.max(axis=0)
+        coverage = max(
+            float((u_max - u_min) / camera.width),
+            float((v_max - v_min) / camera.height),
+        )
+        return coverage, (float(u_min), float(v_min), float(u_max), float(v_max))
+
+    @staticmethod
+    def _outside_bbox_diagonal(
+        camera: CameraSpec,
+        bbox: Tuple[float, float, float, float],
+    ) -> Tuple[bool, str, Tuple[Tuple[float, float], Tuple[float, float]]]:
+        u_min, v_min, u_max, v_max = bbox
+
+        def outside(point: Tuple[float, float]) -> bool:
+            u, v = point
+            return u < 0 or v < 0 or u > camera.width - 1 or v > camera.height - 1
+
+        pairs = (
+            ("top_left_to_bottom_right", ((u_min, v_min), (u_max, v_max))),
+            ("top_right_to_bottom_left", ((u_max, v_min), (u_min, v_max))),
+        )
+        for name, pair in pairs:
+            if outside(pair[0]) and outside(pair[1]):
+                return True, name, pair
+        return False, "", pairs[0][1]
+
+    def _framed_camera(
+        self,
+        focus: np.ndarray,
+        direction: np.ndarray,
+        focal: float,
+        roll: float,
+        camera_id: str,
+        corners: np.ndarray,
+        yaw: float,
+        pitch: float,
+        zoom: float,
+        orbit_azimuth: float,
+        focus_offset: np.ndarray,
+    ) -> CameraSpec:
+        span = max(float(np.ptp(corners[:, 0])), float(np.ptp(corners[:, 2])), 1.0)
+
+        def make(distance: float) -> CameraSpec:
+            position = focus + direction * distance
+            return CameraSpec(
+                camera_id=camera_id,
+                width=self.image_size,
+                height=self.image_size,
+                fx=focal,
+                fy=focal,
+                cx=(self.image_size - 1) / 2,
+                cy=(self.image_size - 1) / 2,
+                camera_to_world=look_at_pose(position, focus, roll_degrees=roll),
+                yaw_delta_deg=yaw,
+                pitch_delta_deg=pitch,
+                roll_delta_deg=roll,
+                zoom_factor=zoom,
+                orbit_azimuth_deg=orbit_azimuth,
+                framing_mode="room_bbox_crop",
+                focus_world_xyz=tuple(map(float, focus)),
+                focus_offset_world_xyz=tuple(map(float, focus_offset)),
+                camera_distance_m=float(distance),
+            )
+
+        def meets_crop_constraint(camera: CameraSpec) -> bool:
+            coverage, bbox = self._bbox_projection(camera, corners)
+            diagonal_outside, _, _ = self._outside_bbox_diagonal(camera, bbox)
+            return coverage >= self.room_bbox_coverage_ratio and diagonal_outside
+
+        low = 0.35 * span
+        high = 4.0 * span
+        while not meets_crop_constraint(make(low)) and low > 1e-3 * span:
+            low *= 0.7
+        while meets_crop_constraint(make(high)):
+            high *= 1.5
+            if high > 100.0 * span:
+                break
+        for _ in range(32):
+            middle = (low + high) / 2.0
+            if meets_crop_constraint(make(middle)):
+                low = middle
+            else:
+                high = middle
+
+        camera = make(low)
+        coverage, bbox = self._bbox_projection(camera, corners)
+        diagonal_outside, diagonal_name, diagonal_uv = self._outside_bbox_diagonal(camera, bbox)
+        u_min, v_min, u_max, v_max = bbox
+        exceeds = (
+            u_min < 0
+            or v_min < 0
+            or u_max > camera.width - 1
+            or v_max > camera.height - 1
+        )
+        return CameraSpec(
+            **{
+                **camera.__dict__,
+                "room_bbox_coverage_ratio": float(coverage),
+                "room_bbox_uv": bbox,
+                "room_bbox_exceeds_image": bool(exceeds),
+                "room_bbox_diagonal_outside": bool(diagonal_outside),
+                "room_bbox_outside_diagonal": diagonal_name,
+                "room_bbox_diagonal_uv": diagonal_uv,
+            }
+        )
 
     def sample_camera(
         self,
         bounds_bottom: Sequence[Sequence[float]],
         rng: np.random.Generator,
         camera_id: str = "cam_000",
+        focus_world_xyz: Optional[Sequence[float]] = None,
     ) -> CameraSpec:
         bounds = np.asarray(bounds_bottom, dtype=np.float64)
         x_min, x_max = bounds[:, 0].min(), bounds[:, 0].max()
         z_min, z_max = bounds[:, 2].min(), bounds[:, 2].max()
         floor_y = float(np.median(bounds[:, 1]))
-        center = np.array([(x_min + x_max) / 2, floor_y + 0.8, (z_min + z_max) / 2])
-        span = max(x_max - x_min, z_max - z_min, 1.0)
-        position = center + np.array([0.82 * span, 0.95 * span, 0.82 * span])
+        room_center = np.array([
+            (x_min + x_max) / 2,
+            floor_y + self.room_height / 2.0,
+            (z_min + z_max) / 2,
+        ])
+        center = room_center.copy()
+        if focus_world_xyz is not None:
+            requested_focus = np.asarray(focus_world_xyz, dtype=np.float64)
+            center[[0, 2]] = requested_focus[[0, 2]]
+            center[1] = 0.5 * requested_focus[1] + 0.5 * room_center[1]
+
+        base_focus = center.copy()
+        focus_offset = np.array([
+            rng.uniform(-self.focus_jitter_ratio, self.focus_jitter_ratio) * max(x_max - x_min, 1.0),
+            0.0,
+            rng.uniform(-self.focus_jitter_ratio, self.focus_jitter_ratio) * max(z_max - z_min, 1.0),
+        ])
+        center += focus_offset
+        center[0] = np.clip(center[0], x_min, x_max)
+        center[2] = np.clip(center[2], z_min, z_max)
+        focus_offset = center - base_focus
 
         yaw = float(rng.uniform(*self.yaw_jitter_degrees))
         pitch = float(rng.uniform(*self.pitch_jitter_degrees))
         roll = float(rng.uniform(*self.roll_jitter_degrees))
         zoom = float(rng.uniform(*self.zoom_jitter))
-
-        base_direction = center - position
-        rotation = Rotation.from_euler("yx", [yaw, pitch], degrees=True).as_matrix()
-        target = position + rotation @ base_direction
-        pose = look_at_pose(position, target, roll_degrees=roll)
+        base_azimuth = float(rng.choice([45.0, 135.0, 225.0, 315.0]))
 
         base_focal = (self.image_size / 2) / np.tan(np.deg2rad(self.vertical_fov_degrees) / 2)
         focal = float(base_focal * zoom)
-        return CameraSpec(
+        orbit_azimuth = base_azimuth + yaw
+        base_elevation = np.rad2deg(np.arctan2(0.95, np.sqrt(2.0) * 0.82))
+        azimuth_rad = np.deg2rad(orbit_azimuth)
+        elevation_rad = np.deg2rad(base_elevation + pitch)
+        direction = _unit(np.array([
+            np.cos(elevation_rad) * np.cos(azimuth_rad),
+            np.sin(elevation_rad),
+            np.cos(elevation_rad) * np.sin(azimuth_rad),
+        ]))
+        corners = self._room_bbox_corners(bounds_bottom)
+        return self._framed_camera(
+            focus=center,
+            direction=direction,
+            focal=focal,
+            roll=roll,
             camera_id=camera_id,
-            width=self.image_size,
-            height=self.image_size,
-            fx=focal,
-            fy=focal,
-            cx=(self.image_size - 1) / 2,
-            cy=(self.image_size - 1) / 2,
-            camera_to_world=pose,
-            yaw_delta_deg=yaw,
-            pitch_delta_deg=pitch,
-            roll_delta_deg=roll,
-            zoom_factor=zoom,
+            corners=corners,
+            yaw=yaw,
+            pitch=pitch,
+            zoom=zoom,
+            orbit_azimuth=orbit_azimuth,
+            focus_offset=focus_offset,
         )
 
     @staticmethod

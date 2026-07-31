@@ -242,7 +242,7 @@ movement_rule_valid = true
 
 ## 9. 相机与图像生成
 
-每个场景或轨迹建立一个确定性的基础透视相机。基础相机覆盖房间、目标支撑区域和主要参照物。相机位置固定，相机增强包含轻微旋转和焦距缩放。
+每个目标建立一个确定性的基础透视相机。目标全部几何候选锚点的均值形成构图参考点，再加入最大 `0.18` 倍房间跨度的稳定随机水平偏移，因此目标位置不会被固定在画面中心。垂直观察中心由锚点高度与房间中心高度融合。观察方向从四个房间角中按稳定随机种子选择，再施加轻微轨道旋转。相机通过房间三维包围框的实际投影二分求解满足条件的最远距离：覆盖率至少为 `1.15`，并且投影包围框至少一组斜对角端点同时位于屏幕外。焦距缩放后重新求解距离。
 
 推荐配置：
 
@@ -251,7 +251,9 @@ camera:
   projection: perspective
   image_size: 512
   variants_per_pose: 1
-  position_mode: fixed_base
+  position_mode: room_bbox_crop
+  room_bbox_coverage_ratio: 1.15
+  focus_jitter_ratio: 0.18
   rotation_jitter:
     yaw_deg: [-8.0, 8.0]
     pitch_deg: [-5.0, 5.0]
@@ -288,10 +290,10 @@ G(s,t) = exp(-((s-s0)^2 + (t-t0)^2) / (2*sigma_m^2))
 
 ```text
 heatmap_resolution = 512
-diameter_m = 0.30
-radius_m = diameter_m / 2 = 0.15
+radius_m = 1.0
+diameter_m = 2 * radius_m = 2.0
 truncate_sigma = 3
-sigma_m = radius_m / truncate_sigma = 0.05
+sigma_m = radius_m / truncate_sigma = 0.333333
 ```
 
 令 `r_m = sqrt((s-s0)^2 + (t-t0)^2)`。当 `r_m > radius_m` 时高斯值为零。图像像素仅用于相机射线采样，GT 尺寸由支撑平面中的米制距离决定。
@@ -510,9 +512,9 @@ heatmap_data/
   "heatmap": {
     "coordinate_space": "camera_image",
     "source": "projected_3d_support_plane",
-    "diameter_m": 0.30,
-    "radius_m": 0.15,
-    "sigma_m": 0.05,
+    "diameter_m": 2.0,
+    "radius_m": 1.0,
+    "sigma_m": 0.333333,
     "truncate_sigma": 3.0,
     "diameter_definition": "support_plane_metric_cutoff",
     "normalization": "max",
@@ -520,7 +522,10 @@ heatmap_data/
   },
   "camera": {
     "projection": "perspective",
-    "position_mode": "fixed_base",
+    "position_mode": "room_bbox_crop",
+    "room_bbox_coverage_ratio": 1.15,
+    "focus_jitter_ratio": 0.18,
+    "diagonal_outside_required": true,
     "yaw_jitter_deg": [-8.0, 8.0],
     "pitch_jitter_deg": [-5.0, 5.0],
     "roll_jitter_deg": [-2.0, 2.0],
@@ -682,6 +687,18 @@ heatmap_data/
       "pitch_delta_deg": -2.1,
       "roll_delta_deg": 0.0,
       "zoom_factor": 1.05
+    },
+    "framing": {
+      "mode": "room_bbox_crop",
+      "focus_world_xyz": [2.0, 1.4, 2.0],
+      "focus_offset_world_xyz": [0.42, 0.0, -0.31],
+      "camera_distance_m": 4.1,
+      "room_bbox_coverage_ratio": 1.15,
+      "room_bbox_uv": [-18.2, -6.4, 534.8, 497.1],
+      "room_bbox_exceeds_image": true,
+      "room_bbox_diagonal_outside": true,
+      "room_bbox_outside_diagonal": "top_left_to_bottom_right",
+      "room_bbox_diagonal_uv": [[-18.2, -6.4], [534.8, 497.1]]
     }
   },
   "heatmap": {
@@ -690,9 +707,9 @@ heatmap_data/
     "resolution_hw": [512, 512],
     "projected_peak_uv": [276.8, 352.4],
     "projected_depth_m": 5.3,
-    "diameter_m": 0.30,
-    "radius_m": 0.15,
-    "sigma_world_m": 0.05,
+    "diameter_m": 2.0,
+    "radius_m": 1.0,
+    "sigma_world_m": 0.333333,
     "truncate_sigma": 3.0,
     "diameter_definition": "support_plane_metric_cutoff",
     "normalization": "max",

@@ -11,7 +11,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from pretreatment.components.conservative_sat import ConservativeSATValidator  # noqa: E402
-from pretreatment.components.perspective_renderer import CameraSpec, look_at_pose  # noqa: E402
+from pretreatment.components.perspective_renderer import CameraSpec, PerspectiveRenderer, look_at_pose  # noqa: E402
 from pretreatment.components.support_plane_heatmap import SupportPlaneHeatmapGenerator  # noqa: E402
 from pretreatment.components.support_resolver import SupportResolver  # noqa: E402
 from pretreatment.components.translation_augmenter import TranslationAugmenter  # noqa: E402
@@ -106,6 +106,54 @@ def test_perspective_camera_projects_look_target_to_image_center():
     assert np.allclose(uv[0], [127.5, 127.5], atol=1e-6)
 
 
+def test_room_bbox_crop_camera_exceeds_image_extent():
+    renderer = PerspectiveRenderer(
+        image_size=256,
+        yaw_jitter_degrees=(0.0, 0.0),
+        pitch_jitter_degrees=(0.0, 0.0),
+        roll_jitter_degrees=(0.0, 0.0),
+        zoom_jitter=(1.0, 1.0),
+        room_height=2.8,
+        room_bbox_coverage_ratio=1.15,
+        focus_jitter_ratio=0.0,
+    )
+    camera = renderer.sample_camera(_room(), np.random.default_rng(0))
+    corners = renderer._room_bbox_corners(_room())
+    coverage, bbox = renderer._bbox_projection(camera, corners)
+    assert coverage >= 1.15 - 1e-3
+    assert camera.room_bbox_exceeds_image
+    assert camera.room_bbox_diagonal_outside
+    diagonal = camera.room_bbox_diagonal_uv
+    assert all(
+        point[0] < 0 or point[1] < 0 or point[0] > 255 or point[1] > 255
+        for point in diagonal
+    )
+    assert camera.framing_mode == "room_bbox_crop"
+    assert bbox[0] < 0 or bbox[1] < 0 or bbox[2] > 255 or bbox[3] > 255
+
+
+def test_room_bbox_crop_does_not_force_target_to_image_center():
+    renderer = PerspectiveRenderer(
+        image_size=256,
+        yaw_jitter_degrees=(0.0, 0.0),
+        pitch_jitter_degrees=(0.0, 0.0),
+        roll_jitter_degrees=(0.0, 0.0),
+        zoom_jitter=(1.0, 1.0),
+        room_height=2.8,
+        room_bbox_coverage_ratio=1.15,
+        focus_jitter_ratio=0.18,
+    )
+    target = np.array([2.0, 0.0, 2.0])
+    camera = renderer.sample_camera(
+        _room(), np.random.default_rng(7), focus_world_xyz=target
+    )
+    uv, depth = camera.project(target[None, :])
+    assert depth[0] > 0
+    assert np.linalg.norm(uv[0] - np.array([camera.cx, camera.cy])) > 5.0
+    assert np.linalg.norm(np.asarray(camera.focus_offset_world_xyz)[[0, 2]]) > 0
+    assert camera.room_bbox_diagonal_outside
+
+
 def test_support_plane_gaussian_projects_into_camera_coordinates():
     support = SupportResolver().floor_plane(_room())
     anchor = np.array([2.0, 0.0, 2.0])
@@ -130,7 +178,7 @@ def test_support_plane_gaussian_projects_into_camera_coordinates():
     depth[(distance <= 0) | ~np.isfinite(distance)] = 0
     generator = SupportPlaneHeatmapGenerator(
         heatmap_size=256,
-        diameter_m=0.30,
+        radius_m=1.0,
         truncate_sigma=3.0,
         validity_grid_size=24,
     )
@@ -140,9 +188,9 @@ def test_support_plane_gaussian_projects_into_camera_coordinates():
     )
     assert result.visible
     assert result.anchor_unoccluded
-    assert np.isclose(result.diameter_m, 0.30)
-    assert np.isclose(result.radius_m, 0.15)
-    assert np.isclose(result.sigma_world_m, 0.05)
+    assert np.isclose(result.diameter_m, 2.0)
+    assert np.isclose(result.radius_m, 1.0)
+    assert np.isclose(result.sigma_world_m, 1.0 / 3.0)
     anchor_st = support.world_to_local(anchor)
     metric_distance = np.sqrt(
         (context.s - anchor_st[0]) ** 2 + (context.t - anchor_st[1]) ** 2
@@ -181,7 +229,7 @@ def test_support_plane_gaussian_rejects_occluded_anchor():
 
     result = SupportPlaneHeatmapGenerator(
         heatmap_size=128,
-        diameter_m=0.30,
+        radius_m=0.15,
         truncate_sigma=3.0,
         validity_grid_size=24,
         visibility_tolerance_m=0.08,

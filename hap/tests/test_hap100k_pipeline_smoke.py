@@ -44,9 +44,9 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
         config = {
             "data": {"scene_dir": str(scene_dir), "model_dir": str(model_dir), "output_dir": str(output_dir)},
             "generation": {
-                "scene_image_size": 64,
-                "object_image_size": 48,
-                "heatmap_size": 64,
+                "scene_image_size": 128,
+                "object_image_size": 96,
+                "heatmap_size": 128,
                 "max_object_nums": 2,
                 "max_scenes": 1,
                 "target_samples": {"train": 4, "val": 0, "test": 0},
@@ -54,7 +54,7 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
                 "trajectory": {"min_removed_objects": 2, "order": "support_dag_footprint_desc"},
                 "augmentation": {"translations_per_object": 0},
                 "heatmap": {
-                    "diameter_m": 0.50,
+                    "radius_m": 1.0,
                     "truncate_sigma": 3.0,
                     "validity_grid_size": 12,
                     "visibility_tolerance_m": 0.15,
@@ -71,16 +71,17 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
         assert record["generation_status"] == "text_pending"
         assert record["camera"]["projection"] == "perspective"
         assert record["heatmap"]["source_space"] == "3d_support_plane"
-        assert record["heatmap"]["resolution_hw"] == [64, 64]
-        assert record["heatmap"]["diameter_m"] == 0.5
-        assert record["heatmap"]["sigma_world_m"] == 0.5 / 6.0
+        assert record["heatmap"]["resolution_hw"] == [128, 128]
+        assert record["heatmap"]["diameter_m"] == 2.0
+        assert record["heatmap"]["radius_m"] == 1.0
+        assert record["heatmap"]["sigma_world_m"] == 1.0 / 3.0
         assert record["validation"]["target_anchor_unoccluded"] is True
         assert record["augmentation"]["rotation_changed"] is False
         for relative in record["paths"].values():
             assert (output_dir / "train" / relative).exists()
-        assert Image.open(output_dir / "train" / record["paths"]["before_rgb"]).size == (64, 64)
-        assert Image.open(output_dir / "train" / record["paths"]["object_rgb"]).size == (48, 48)
-        assert Image.open(output_dir / "train" / record["paths"]["heatmap"]).size == (64, 64)
+        assert Image.open(output_dir / "train" / record["paths"]["before_rgb"]).size == (128, 128)
+        assert Image.open(output_dir / "train" / record["paths"]["object_rgb"]).size == (96, 96)
+        assert Image.open(output_dir / "train" / record["paths"]["heatmap"]).size == (128, 128)
 
         class FakeVLMClient:
             api_model = "qwen3.7-max-test"

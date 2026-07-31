@@ -44,7 +44,9 @@ generation:
   camera:
     projection: "perspective"
     variants_per_pose: 1
-    position_mode: "fixed_base"
+    position_mode: "room_bbox_crop"
+    room_bbox_coverage_ratio: 1.15
+    focus_jitter_ratio: 0.18
     vertical_fov_degrees: 55.0
     yaw_jitter_degrees: [-8.0, 8.0]
     pitch_jitter_degrees: [-5.0, 5.0]
@@ -53,7 +55,7 @@ generation:
 
   heatmap:
     source: "projected_3d_support_plane"
-    diameter_m: 0.30
+    radius_m: 1.0
     truncate_sigma: 3.0
     validity_grid_size: 64
     visibility_tolerance_m: 0.08

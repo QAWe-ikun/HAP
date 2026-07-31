@@ -137,12 +137,15 @@ class HeatmapDataGenerator:
             pitch_jitter_degrees=tuple(camera_cfg.get("pitch_jitter_degrees", [-5.0, 5.0])),
             roll_jitter_degrees=tuple(camera_cfg.get("roll_jitter_degrees", [-2.0, 2.0])),
             zoom_jitter=tuple(camera_cfg.get("zoom_jitter", [0.9, 1.1])),
+            room_height=support_cfg.get("room_height", 2.8),
+            room_bbox_coverage_ratio=camera_cfg.get("room_bbox_coverage_ratio", 1.15),
+            focus_jitter_ratio=camera_cfg.get("focus_jitter_ratio", 0.18),
         )
         self.object_renderer = PerspectiveRenderer(image_size=self.object_image_size)
         heatmap_cfg = generation.get("heatmap", {})
         self.heatmap_generator = SupportPlaneHeatmapGenerator(
             heatmap_size=self.heatmap_size,
-            diameter_m=heatmap_cfg.get("diameter_m", 0.30),
+            radius_m=heatmap_cfg.get("radius_m", 1.0),
             truncate_sigma=heatmap_cfg.get("truncate_sigma", 3.0),
             validity_grid_size=heatmap_cfg.get("validity_grid_size", 64),
             visibility_tolerance_m=heatmap_cfg.get("visibility_tolerance_m", 0.08),
@@ -162,6 +165,7 @@ class HeatmapDataGenerator:
                 "render_retry": 0,
                 "heatmap_retry": 0,
                 "occlusion_retry": 0,
+                "out_of_frame_retry": 0,
                 "text_pending": len(self.sample_saver.completed_ids[split]),
             }
             for split in SPLITS
@@ -316,7 +320,13 @@ class HeatmapDataGenerator:
                 "normalization": "max",
                 "storage": "uint8_png",
             },
-            "camera": {"projection": "perspective", "position_mode": "fixed_base"},
+            "camera": {
+                "projection": "perspective",
+                "position_mode": "room_bbox_crop",
+                "room_bbox_coverage_ratio": self.renderer.room_bbox_coverage_ratio,
+                "focus_jitter_ratio": self.renderer.focus_jitter_ratio,
+                "diagonal_outside_required": True,
+            },
             "augmentation": {
                 "object_rotation": "fixed",
                 "object_translation": True,
@@ -400,7 +410,7 @@ class HeatmapDataGenerator:
             },
             "trajectory": trajectory,
             "validation": {
-                "target_anchor_in_frame": 0 <= peak_u < self.heatmap_size and 0 <= peak_v < self.heatmap_size,
+                "target_anchor_in_frame": heatmap.anchor_in_frame,
                 "support_visible": heatmap.visible,
                 "target_anchor_unoccluded": heatmap.anchor_unoccluded,
                 "anchor_scene_depth_m": heatmap.anchor_scene_depth_m,
@@ -470,6 +480,7 @@ class HeatmapDataGenerator:
             self.phase1_counters[split]["geometry_ready"] += len(candidates)
             if not candidates:
                 self.phase1_counters[split]["geometry_rejected"] += 1
+                continue
             object_image = self.object_renderer.render_object_reference(target.mesh)
             if object_image is None:
                 self.phase1_counters[split]["render_retry"] += 1
@@ -496,12 +507,21 @@ class HeatmapDataGenerator:
                 validity_fn=validity_fn,
             )
             camera_contexts = []
+            camera_focus = np.mean(
+                np.asarray([candidate.anchor_world_xyz for candidate in candidates], dtype=np.float64),
+                axis=0,
+            )
             for camera_index in range(self.camera_variants):
                 camera_id = f"cam_{camera_index:03d}"
                 camera_rng = np.random.default_rng(
                     self._stable_seed(self.seed, scene_name, target.geom_name, camera_id, "camera")
                 )
-                camera = self.renderer.sample_camera(bounds_bottom, camera_rng, camera_id)
+                camera = self.renderer.sample_camera(
+                    bounds_bottom,
+                    camera_rng,
+                    camera_id,
+                    focus_world_xyz=camera_focus,
+                )
                 before_rgb, before_depth = self.renderer.render(before_scene, camera)
                 if before_rgb is None or before_depth is None:
                     self.phase1_counters[split]["render_retry"] += 1
@@ -541,7 +561,9 @@ class HeatmapDataGenerator:
                         projection_context=projection_context,
                     )
                     if not projected.visible or projected.heatmap.max() <= 0:
-                        if not projected.anchor_unoccluded:
+                        if not projected.anchor_in_frame:
+                            self.phase1_counters[split]["out_of_frame_retry"] += 1
+                        elif not projected.anchor_unoccluded:
                             self.phase1_counters[split]["occlusion_retry"] += 1
                         self.phase1_counters[split]["heatmap_retry"] += 1
                         continue

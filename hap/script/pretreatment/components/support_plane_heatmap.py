@@ -39,6 +39,7 @@ class ProjectedHeatmapResult:
     truncate_sigma: float
     anchor_scene_depth_m: float
     anchor_depth_error_m: float
+    anchor_in_frame: bool
     anchor_unoccluded: bool
     visible: bool
 
@@ -47,26 +48,26 @@ class SupportPlaneHeatmapGenerator:
     def __init__(
         self,
         heatmap_size: int = 512,
-        diameter_m: float = 0.30,
+        radius_m: float = 1.0,
         truncate_sigma: float = 3.0,
         validity_grid_size: int = 64,
         visibility_tolerance_m: float = 0.08,
     ):
         self.heatmap_size = int(heatmap_size)
-        self.diameter_m = float(diameter_m)
+        self.radius_m = float(radius_m)
         self.truncate_sigma = float(truncate_sigma)
         self.validity_grid_size = max(8, int(validity_grid_size))
         self.visibility_tolerance_m = float(visibility_tolerance_m)
         if self.heatmap_size <= 0:
             raise ValueError("heatmap_size must be positive")
-        if self.diameter_m <= 0:
-            raise ValueError("diameter_m must be positive")
+        if self.radius_m <= 0:
+            raise ValueError("radius_m must be positive")
         if self.truncate_sigma <= 0:
             raise ValueError("truncate_sigma must be positive")
 
     @property
-    def radius_m(self) -> float:
-        return self.diameter_m / 2.0
+    def diameter_m(self) -> float:
+        return self.radius_m * 2.0
 
     @property
     def sigma_m(self) -> float:
@@ -214,9 +215,14 @@ class SupportPlaneHeatmapGenerator:
         peak_uv, peak_depth = camera.project(anchor[None, :])
         u, v = peak_uv[0]
         row, col = int(round(v)), int(round(u))
+        anchor_in_frame = (
+            peak_depth[0] > 0
+            and 0 <= col < camera.width
+            and 0 <= row < camera.height
+        )
         anchor_scene_depth = 0.0
         anchor_depth_error = float("inf")
-        if 0 <= col < camera.width and 0 <= row < camera.height:
+        if anchor_in_frame:
             anchor_scene_depth = float(context.scene_depth[row, col])
             if anchor_scene_depth > 0 and peak_depth[0] > 0:
                 anchor_depth_error = abs(anchor_scene_depth - float(peak_depth[0]))
@@ -242,6 +248,7 @@ class SupportPlaneHeatmapGenerator:
             truncate_sigma=self.truncate_sigma,
             anchor_scene_depth_m=anchor_scene_depth,
             anchor_depth_error_m=anchor_depth_error,
+            anchor_in_frame=bool(anchor_in_frame),
             anchor_unoccluded=bool(anchor_unoccluded),
             visible=bool(anchor_visible),
         )
