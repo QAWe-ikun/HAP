@@ -11,6 +11,8 @@ generation:
   heatmap_size: 512
   seed: 42
   max_object_nums: 5
+  min_scene_objects: 2
+  min_remaining_objects: 2
   target_samples:
     train: 80000
     val: 10000

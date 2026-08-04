@@ -33,11 +33,15 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
         scene_dir.mkdir()
         _write_asset(model_dir, "chair_asset", [0.5, 0.8, 0.5])
         _write_asset(model_dir, "table_asset", [0.8, 0.7, 0.8])
+        _write_asset(model_dir, "stool_asset", [0.45, 0.5, 0.45])
+        _write_asset(model_dir, "cabinet_asset", [0.6, 0.9, 0.5])
         scene = {
             "bounds_bottom": [[0, 0, 0], [4, 0, 0], [4, 0, 4], [0, 0, 4]],
             "objects": [
                 {"jid": "chair_asset", "desc": "chair", "pos": [1.0, 0.0, 1.0], "rot": [0, 0, 0, 1], "size": [0.5, 0.8, 0.5]},
                 {"jid": "table_asset", "desc": "table", "pos": [3.0, 0.0, 3.0], "rot": [0, 0, 0, 1], "size": [0.8, 0.7, 0.8]},
+                {"jid": "stool_asset", "desc": "stool", "pos": [1.0, 0.0, 3.0], "rot": [0, 0, 0, 1], "size": [0.45, 0.5, 0.45]},
+                {"jid": "cabinet_asset", "desc": "cabinet", "pos": [3.0, 0.0, 1.0], "rot": [0, 0, 0, 1], "size": [0.6, 0.9, 0.5]},
             ],
         }
         with open(scene_dir / "scene_smoke.json", "w", encoding="utf-8") as handle:
@@ -49,6 +53,8 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
                 "object_image_size": 96,
                 "heatmap_size": 128,
                 "max_object_nums": 2,
+                "min_scene_objects": 2,
+                "min_remaining_objects": 2,
                 "max_scenes": 1,
                 "target_samples": {"train": 4, "val": 0, "test": 0},
                 "split_ratio": {"train": 1.0, "val": 0.0, "test": 0.0},
@@ -81,6 +87,9 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
         assert record["heatmap"]["support_parser_mask"] == "none"
         assert record["validation"]["target_anchor_unoccluded"] is True
         assert record["augmentation"]["rotation_changed"] is False
+        assert record["trajectory"]["scene_object_count"] == 4
+        assert record["trajectory"]["initial_remaining_object_count"] == 2
+        assert record["trajectory"]["initial_remaining_object_count"] >= record["trajectory"]["min_remaining_object_count"]
         scene_state = record["scene_state"]
         scene_edit = record["scene_edit"]
         target_id = record["target"]["geom_name"]

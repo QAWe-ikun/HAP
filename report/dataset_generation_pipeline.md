@@ -96,7 +96,7 @@ train 80% / val 10% / test 10%
 
 ## 5. 逐步场景补全
 
-每个场景选择最多 5 个目标，按目标 XZ footprint 面积从大到小排序。选中的目标首先形成缺失集合，然后按顺序逐个恢复。
+场景加载后保留有效物体数至少为 2 的场景。系统以稳定随机种子选择最多 5 个剔除目标，剔除数量上限为 `scene_object_count - 2`，保证初始 `before` 至少包含 2 个物体。随机选中的目标再按支撑 DAG 和 XZ footprint 排序，并按顺序逐个恢复。当前轨迹至少包含 2 个剔除目标，因此可生成轨迹的场景实际包含至少 4 个有效物体。
 
 示例：
 
@@ -122,10 +122,13 @@ S4：加入落地灯
   "trajectory_id": "scene_000001_trajectory_000",
   "step_index": 2,
   "total_steps": 5,
+  "scene_object_count": 7,
   "initial_removed_object_ids": ["obj_0001", "obj_0002", "obj_0003"],
+  "initial_remaining_object_count": 4,
+  "min_remaining_object_count": 2,
   "placed_before_object_ids": ["obj_0001", "obj_0002"],
   "remaining_after_object_ids": [],
-  "order": "footprint_desc"
+  "order": "support_dag_footprint_desc"
 }
 ```
 
@@ -729,7 +732,10 @@ heatmap_data/
     "trajectory_id": "scene_000001_trajectory_000",
     "step_index": 2,
     "total_steps": 5,
+    "scene_object_count": 7,
     "initial_removed_object_ids": ["obj_0001", "obj_0002", "obj_0003"],
+    "initial_remaining_object_count": 4,
+    "min_remaining_object_count": 2,
     "placed_before_object_ids": ["obj_0001", "obj_0002"],
     "remaining_after_object_ids": [],
     "order": "support_dag_footprint_desc"

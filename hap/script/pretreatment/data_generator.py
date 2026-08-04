@@ -81,6 +81,8 @@ class HeatmapDataGenerator:
         self.seed = int(generation.get("seed", 42))
         self.max_scenes = generation.get("max_scenes")
         self.max_object_nums = int(generation.get("max_object_nums", 5))
+        self.min_scene_objects = max(2, int(generation.get("min_scene_objects", 2)))
+        self.min_remaining_objects = max(2, int(generation.get("min_remaining_objects", 2)))
         legacy_image_size = generation.get("image_size")
         self.scene_image_size = int(
             generation.get("scene_image_size", legacy_image_size if legacy_image_size is not None else 512)
@@ -161,6 +163,8 @@ class HeatmapDataGenerator:
             split: {
                 "scenes": 0,
                 "support_ready": 0,
+                "scene_object_filter_rejected": 0,
+                "remaining_object_filter_rejected": 0,
                 "geometry_ready": 0,
                 "geometry_rejected": 0,
                 "render_retry": 0,
@@ -338,6 +342,11 @@ class HeatmapDataGenerator:
                 "wall_objects": "translate_along_original_wall",
                 "collision_check": "conservative_sat",
             },
+            "scene_filter": {
+                "min_scene_objects": self.min_scene_objects,
+                "min_remaining_objects_after_initial_removal": self.min_remaining_objects,
+                "selection": "stable_random_then_support_dag",
+            },
             "split_policy": {
                 "unit": "scene",
                 "room_disjoint": True,
@@ -483,7 +492,10 @@ class HeatmapDataGenerator:
         scene_ref, scene_sha256 = self.sample_saver.save_scene_snapshot(scene_name, json_path)
         scene, objects = self.scene_builder.build_scene(scene_data)
         bounds_bottom = self.scene_builder.extract_bounds_bottom(scene_data)
-        if len(objects) < self.trajectory_min_objects or len(bounds_bottom) < 3:
+        if len(objects) < self.min_scene_objects:
+            self.phase1_counters[split]["scene_object_filter_rejected"] += 1
+            return 0
+        if len(bounds_bottom) < 3:
             return 0
 
         support_by_id = {}
@@ -494,9 +506,17 @@ class HeatmapDataGenerator:
                 logger.debug("support resolution failed %s/%s: %s", json_path.stem, obj.geom_name, exc)
         selectable = [obj for obj in objects if obj.geom_name in support_by_id]
         self.phase1_counters[split]["support_ready"] += len(selectable)
+        max_removable = min(
+            self.max_object_nums,
+            len(selectable),
+            len(objects) - self.min_remaining_objects,
+        )
+        if max_removable < self.trajectory_min_objects:
+            self.phase1_counters[split]["remaining_object_filter_rejected"] += 1
+            return 0
         rng = np.random.default_rng(self._stable_seed(self.seed, json_path.stem, "selection"))
         rng.shuffle(selectable)
-        selectable = selectable[:self.max_object_nums]
+        selectable = selectable[:max_removable]
         selected = self._order_support_dag(selectable, support_by_id)
         if len(selected) < self.trajectory_min_objects:
             return 0
@@ -540,7 +560,10 @@ class HeatmapDataGenerator:
                 "trajectory_id": f"{scene_name}_trajectory_000",
                 "step_index": step_index,
                 "total_steps": len(selected),
+                "scene_object_count": len(objects),
                 "initial_removed_object_ids": selected_ids,
+                "initial_remaining_object_count": len(objects) - len(selected_ids),
+                "min_remaining_object_count": self.min_remaining_objects,
                 "placed_before_object_ids": selected_ids[:step_index],
                 "remaining_after_object_ids": future_ids,
                 "order": self.trajectory_order,
