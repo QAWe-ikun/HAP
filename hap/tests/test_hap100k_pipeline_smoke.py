@@ -66,6 +66,7 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
                     "validity_grid_size": 12,
                     "visibility_tolerance_m": 0.15,
                 },
+                "relations": {"min_visible_pixels": 4},
                 "vlm": {"backend": "api", "cache_enabled": False},
             },
         }
@@ -85,7 +86,18 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
         assert record["heatmap"]["sigma_world_m"] == 1.0 / 3.0
         assert record["heatmap"]["mask_application"] == "collision_and_depth_first"
         assert record["heatmap"]["support_parser_mask"] == "none"
+        assert record["heatmap"]["validity_grid_size"] == 12
+        assert record["heatmap"]["validity_resampling"] == "four_corner_cell_and"
         assert record["validation"]["target_anchor_unoccluded"] is True
+        assert record["validation"]["relation_references_visible"] is True
+        assert all(
+            pixels >= 4
+            for pixels in record["validation"]["relation_reference_visible_pixels"].values()
+        )
+        assert {
+            relation["reference_id"]
+            for relation in record["instruction_spec"]["relations"]
+        }.issubset(set(record["instruction_spec"]["visible_reference_ids"]))
         assert record["augmentation"]["rotation_changed"] is False
         assert record["trajectory"]["scene_object_count"] == 4
         assert record["trajectory"]["initial_remaining_object_count"] == 2

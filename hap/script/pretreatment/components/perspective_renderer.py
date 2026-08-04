@@ -393,32 +393,88 @@ class PerspectiveRenderer:
     def _to_pyrender_scene(scene: trimesh.Scene):
         import pyrender
         result = pyrender.Scene(bg_color=[0, 0, 0, 0], ambient_light=[0.2, 0.2, 0.2])
+        nodes_by_geometry = {}
         for name, geometry in scene.geometry.items():
             if isinstance(geometry, trimesh.Trimesh):
                 try:
-                    result.add(pyrender.Mesh.from_trimesh(geometry, smooth=False), name=name)
+                    nodes_by_geometry[name] = result.add(
+                        pyrender.Mesh.from_trimesh(geometry, smooth=False),
+                        name=name,
+                    )
                 except Exception as exc:
                     logger.debug("skip render mesh %s: %s", name, exc)
-        return result
+        return result, nodes_by_geometry
+
+    @staticmethod
+    def _add_camera_and_light(py_scene, camera: CameraSpec):
+        import pyrender
+        intrinsics = pyrender.IntrinsicsCamera(
+            fx=camera.fx, fy=camera.fy, cx=camera.cx, cy=camera.cy,
+            znear=0.03, zfar=100.0,
+        )
+        py_scene.add(intrinsics, pose=camera.camera_to_world)
+        light = pyrender.DirectionalLight(color=np.ones(3), intensity=3.0)
+        py_scene.add(light, pose=camera.camera_to_world)
 
     def render(self, scene: trimesh.Scene, camera: CameraSpec) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-        import pyrender
         renderer = None
         try:
-            py_scene = self._to_pyrender_scene(scene)
-            intrinsics = pyrender.IntrinsicsCamera(
-                fx=camera.fx, fy=camera.fy, cx=camera.cx, cy=camera.cy,
-                znear=0.03, zfar=100.0,
-            )
-            py_scene.add(intrinsics, pose=camera.camera_to_world)
-            light = pyrender.DirectionalLight(color=np.ones(3), intensity=3.0)
-            py_scene.add(light, pose=camera.camera_to_world)
+            import pyrender
+            py_scene, _ = self._to_pyrender_scene(scene)
+            self._add_camera_and_light(py_scene, camera)
             renderer = pyrender.OffscreenRenderer(camera.width, camera.height)
             color, depth = renderer.render(py_scene)
             return color, depth.astype(np.float32)
         except Exception as exc:
             logger.debug("perspective render failed: %s", exc)
             return None, None
+        finally:
+            if renderer is not None:
+                renderer.delete()
+
+    def render_with_visibility(
+        self,
+        scene: trimesh.Scene,
+        camera: CameraSpec,
+    ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], dict[str, int]]:
+        """Render RGB/depth and count first-hit pixels for every scene geometry."""
+        renderer = None
+        try:
+            import pyrender
+            py_scene, nodes_by_geometry = self._to_pyrender_scene(scene)
+            self._add_camera_and_light(py_scene, camera)
+            renderer = pyrender.OffscreenRenderer(camera.width, camera.height)
+            color, depth = renderer.render(py_scene)
+
+            segmentation_colors = {}
+            name_by_code = {}
+            for code, name in enumerate(sorted(nodes_by_geometry), start=1):
+                if code >= 2 ** 24:
+                    raise ValueError("too many scene geometries for 24-bit instance segmentation")
+                rgb = np.array(
+                    [code & 255, (code >> 8) & 255, (code >> 16) & 255],
+                    dtype=np.uint8,
+                )
+                segmentation_colors[nodes_by_geometry[name]] = rgb
+                name_by_code[code] = name
+
+            segmentation, _ = renderer.render(
+                py_scene,
+                flags=pyrender.RenderFlags.SEG,
+                seg_node_map=segmentation_colors,
+            )
+            rgb = np.asarray(segmentation, dtype=np.uint32)[..., :3]
+            codes = rgb[..., 0] | (rgb[..., 1] << 8) | (rgb[..., 2] << 16)
+            unique_codes, counts = np.unique(codes, return_counts=True)
+            visible_pixels = {
+                name_by_code[int(code)]: int(count)
+                for code, count in zip(unique_codes, counts)
+                if int(code) in name_by_code
+            }
+            return color, depth.astype(np.float32), visible_pixels
+        except Exception as exc:
+            logger.debug("perspective render with visibility failed: %s", exc)
+            return None, None, {}
         finally:
             if renderer is not None:
                 renderer.delete()

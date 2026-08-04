@@ -158,6 +158,9 @@ class HeatmapDataGenerator:
             near_distance_m=relation_cfg.get("near_distance_m", 1.5),
             max_relations=relation_cfg.get("max_relations", 2),
         )
+        self.min_reference_visible_pixels = max(
+            1, int(relation_cfg.get("min_visible_pixels", 64))
+        )
         self.sample_saver = SampleSaver(self.output_dir)
         self.phase1_counters = {
             split: {
@@ -171,6 +174,7 @@ class HeatmapDataGenerator:
                 "heatmap_retry": 0,
                 "occlusion_retry": 0,
                 "out_of_frame_retry": 0,
+                "reference_visibility_retry": 0,
                 "text_pending": len(self.sample_saver.completed_ids[split]),
             }
             for split in SPLITS
@@ -240,6 +244,37 @@ class HeatmapDataGenerator:
                 output.append(obj)
                 remaining.pop(obj.geom_name)
         return output
+
+    def _select_support_closed_objects(
+        self,
+        objects,
+        support_by_id,
+        max_removable: int,
+        rng: np.random.Generator,
+    ):
+        """Randomly remove current DAG leaves so no retained object loses its support."""
+        by_id = {
+            obj.geom_name: obj
+            for obj in objects
+            if obj.geom_name in support_by_id
+        }
+        remaining = set(by_id)
+        removal_order = []
+        while remaining and len(removal_order) < max(0, int(max_removable)):
+            parents_with_remaining_children = {
+                support_by_id[child_id][0].support_object_id
+                for child_id in remaining
+                if support_by_id[child_id][0].support_object_id in remaining
+            }
+            leaves = sorted(
+                remaining - parents_with_remaining_children
+            )
+            if not leaves:
+                break
+            selected_id = leaves[int(rng.integers(0, len(leaves)))]
+            removal_order.append(by_id[selected_id])
+            remaining.remove(selected_id)
+        return self._order_support_dag(removal_order, support_by_id)
 
     def _build_trajectory_scenes(self, scene, selected_objects, step_index):
         if not 0 <= step_index < len(selected_objects):
@@ -325,6 +360,8 @@ class HeatmapDataGenerator:
                 "mask_application": "collision_and_depth_first",
                 "support_parser_mask": "none",
                 "valid_mask_usage": "heatmap_intersection",
+                "validity_grid_size": self.heatmap_generator.validity_grid_size,
+                "validity_resampling": "four_corner_cell_and",
                 "normalization": "max",
                 "storage": "uint8_png",
             },
@@ -345,7 +382,7 @@ class HeatmapDataGenerator:
             "scene_filter": {
                 "min_scene_objects": self.min_scene_objects,
                 "min_remaining_objects_after_initial_removal": self.min_remaining_objects,
-                "selection": "stable_random_then_support_dag",
+                "selection": "random_dag_leaf_removal_then_support_dag_reconstruction",
             },
             "split_policy": {
                 "unit": "scene",
@@ -359,6 +396,8 @@ class HeatmapDataGenerator:
                 "generation": "phase2_structured_verbalization",
                 "prompt_version": "placement_structure_v1",
                 "required_prefix": "Please place",
+                "reference_visibility": "instance_first_hit",
+                "min_reference_visible_pixels": self.min_reference_visible_pixels,
             },
         }
 
@@ -378,6 +417,7 @@ class HeatmapDataGenerator:
         scene_ref,
         scene_sha256,
         before_object_ids,
+        visible_pixel_counts,
     ):
         peak_u, peak_v = heatmap.projected_peak_uv
         peak_row, peak_col = np.unravel_index(np.argmax(heatmap.heatmap), heatmap.heatmap.shape)
@@ -424,6 +464,8 @@ class HeatmapDataGenerator:
                 "mask_application": "collision_and_depth_first",
                 "support_parser_mask": "none",
                 "valid_mask_usage": "heatmap_intersection",
+                "validity_grid_size": self.heatmap_generator.validity_grid_size,
+                "validity_resampling": "four_corner_cell_and",
                 "normalization": "max",
                 "peak_value": float(heatmap.heatmap.max()),
                 "visible": heatmap.visible,
@@ -472,6 +514,19 @@ class HeatmapDataGenerator:
                 "visibility_method": "depth_first_hit",
                 "heatmap_nonempty": bool(heatmap.heatmap.max() > 0),
                 "heatmap_peak_error_px": float(np.hypot(peak_col - peak_u, peak_row - peak_v)),
+                "relation_reference_visibility": "instance_first_hit",
+                "min_relation_reference_visible_pixels": self.min_reference_visible_pixels,
+                "relation_reference_visible_pixels": {
+                    relation["reference_id"]: int(
+                        visible_pixel_counts.get(relation["reference_id"], 0)
+                    )
+                    for relation in instruction_spec.get("relations", [])
+                },
+                "relation_references_visible": all(
+                    visible_pixel_counts.get(relation["reference_id"], 0)
+                    >= self.min_reference_visible_pixels
+                    for relation in instruction_spec.get("relations", [])
+                ),
                 "vlm_contract_valid": False,
             },
             "provenance": {
@@ -515,9 +570,12 @@ class HeatmapDataGenerator:
             self.phase1_counters[split]["remaining_object_filter_rejected"] += 1
             return 0
         rng = np.random.default_rng(self._stable_seed(self.seed, json_path.stem, "selection"))
-        rng.shuffle(selectable)
-        selectable = selectable[:max_removable]
-        selected = self._order_support_dag(selectable, support_by_id)
+        selected = self._select_support_closed_objects(
+            selectable,
+            support_by_id,
+            max_removable,
+            rng,
+        )
         if len(selected) < self.trajectory_min_objects:
             return 0
 
@@ -529,14 +587,14 @@ class HeatmapDataGenerator:
             if len(self.sample_saver.completed_ids[split]) >= self.geometry_target_samples[split]:
                 break
             before_scene, _ = self._build_trajectory_scenes(scene, selected, step_index)
-            visible_objects = [obj for obj in objects if obj.geom_name in before_scene.geometry]
-            before_object_ids = [obj.geom_name for obj in visible_objects]
+            present_objects = [obj for obj in objects if obj.geom_name in before_scene.geometry]
+            before_object_ids = [obj.geom_name for obj in present_objects]
             future_ids = selected_ids[step_index + 1:]
             support, original_anchor = support_by_id[target.geom_name]
             if support.support_object_id and support.support_object_id not in before_scene.geometry:
                 continue
             validate_position = self.validator.prepare_translation_validator(
-                target, support, room_polygon, visible_objects
+                target, support, room_polygon, present_objects
             )
             motion_wall = (
                 self.support_resolver.floor_object_wall_constraint(target, bounds_bottom)
@@ -544,7 +602,7 @@ class HeatmapDataGenerator:
             )
             candidate_rng = np.random.default_rng(self._stable_seed(self.seed, scene_name, target.geom_name, "translation"))
             candidates = self.augmenter.generate(
-                target, support, original_anchor, room_polygon, visible_objects,
+                target, support, original_anchor, room_polygon, present_objects,
                 candidate_rng, validation_fn=validate_position, motion_wall=motion_wall,
             )
             self.phase1_counters[split]["geometry_ready"] += len(candidates)
@@ -595,17 +653,39 @@ class HeatmapDataGenerator:
                     camera_id,
                     focus_world_xyz=camera_focus,
                 )
-                before_rgb, before_depth = self.renderer.render(before_scene, camera)
+                before_rgb, before_depth, visible_pixel_counts = (
+                    self.renderer.render_with_visibility(before_scene, camera)
+                )
                 if before_rgb is None or before_depth is None:
                     self.phase1_counters[split]["render_retry"] += 1
                     continue
+                if (
+                    support.support_object_id
+                    and visible_pixel_counts.get(support.support_object_id, 0)
+                    < self.min_reference_visible_pixels
+                ):
+                    self.phase1_counters[split]["reference_visibility_retry"] += 1
+                    continue
+                visible_reference_objects = [
+                    obj
+                    for obj in present_objects
+                    if visible_pixel_counts.get(obj.geom_name, 0)
+                    >= self.min_reference_visible_pixels
+                ]
                 projection_context = self.heatmap_generator.prepare_projection(
                     support=support,
                     camera=camera,
                     before_depth=before_depth,
                     validity_grid=validity_grid,
                 )
-                camera_contexts.append((camera_id, camera, before_rgb, projection_context))
+                camera_contexts.append((
+                    camera_id,
+                    camera,
+                    before_rgb,
+                    projection_context,
+                    visible_reference_objects,
+                    visible_pixel_counts,
+                ))
             if not camera_contexts:
                 continue
 
@@ -613,7 +693,14 @@ class HeatmapDataGenerator:
                 after_scene = self._scene_with_candidate(
                     before_scene, target, candidate.object_origin_world_xyz
                 )
-                for camera_id, camera, before_rgb, projection_context in camera_contexts:
+                for (
+                    camera_id,
+                    camera,
+                    before_rgb,
+                    projection_context,
+                    visible_reference_objects,
+                    visible_pixel_counts,
+                ) in camera_contexts:
                     if len(self.sample_saver.completed_ids[split]) >= self.geometry_target_samples[split]:
                         break
                     sample_id = (
@@ -644,7 +731,7 @@ class HeatmapDataGenerator:
                         target=target,
                         final_anchor_world_xyz=candidate.anchor_world_xyz,
                         support=support,
-                        visible_objects=visible_objects,
+                        visible_objects=visible_reference_objects,
                         forbidden_object_ids=future_ids,
                         camera=camera,
                     )
@@ -652,7 +739,7 @@ class HeatmapDataGenerator:
                         scene_name, split, target, support, original_anchor,
                         candidate, camera, projected, trajectory,
                         instruction_spec, json_path, scene_ref, scene_sha256,
-                        before_object_ids,
+                        before_object_ids, visible_pixel_counts,
                     )
                     if self.sample_saver.save_pending_sample(
                         split=split,

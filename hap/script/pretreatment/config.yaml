@@ -38,14 +38,14 @@ generation:
 
   augmentation:
     object_rotation: "fixed"
-    translations_per_object: 6
-    max_attempts: 192
+    translations_per_object: 8
+    max_attempts: 320
     min_translation_m: 0.25
     min_pair_distance_m: 0.25
 
   camera:
     projection: "perspective"
-    variants_per_pose: 1
+    variants_per_pose: 2
     position_mode: "room_diagonal_crop"
     room_bbox_coverage_ratio: 1.15
     focus_jitter_ratio: 0.18
@@ -60,19 +60,20 @@ generation:
     source: "projected_3d_support_plane"
     radius_m: 1.0
     truncate_sigma: 3.0
-    validity_grid_size: 64
+    validity_grid_size: 128
     visibility_tolerance_m: 0.08
 
   relations:
     near_distance_m: 1.5
     max_relations: 2
+    min_visible_pixels: 64
 
   vlm:
     backend: "api"
     api_model: "qwen3.7-max-2026-06-08"
     api_base_url: ""
     api_key_env: "DASHSCOPE_API_KEY"
-    env_file: "/mnt/e/project/HAP/sage/.env"
+    env_file: "/mnt/e/project/SAGE/.env"
     api_workers: 8
     api_timeout: 120
     api_max_retries: 5

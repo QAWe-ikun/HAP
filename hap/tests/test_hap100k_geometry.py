@@ -286,6 +286,22 @@ def test_projected_gaussian_uses_collision_and_depth_first_masks():
     assert colliding_result.heatmap.max() == 0.0
 
 
+def test_collision_grid_resampling_requires_all_four_cell_corners():
+    grid = np.ones((2, 2), dtype=bool)
+    grid[1, 1] = False
+    sampled = SupportPlaneHeatmapGenerator._conservative_cell_values(
+        grid,
+        np.array([0.1, 0.9]),
+        np.array([0.1, 0.9]),
+    )
+    assert not sampled.any()
+    assert SupportPlaneHeatmapGenerator._conservative_cell_values(
+        np.ones((2, 2), dtype=bool),
+        np.array([0.5]),
+        np.array([0.5]),
+    ).item()
+
+
 def test_support_plane_gaussian_rejects_occluded_anchor():
     support = SupportResolver().floor_plane(_room())
     anchor = np.array([2.0, 0.0, 2.0])

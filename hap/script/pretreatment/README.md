@@ -1,4 +1,4 @@
-# HAP-100K v2.1 数据生成与训练
+# HAP-100K v2.1 数据生成
 
 完整设计规范见 [dataset_generation_pipeline.md](../../../report/dataset_generation_pipeline.md)。
 
@@ -28,17 +28,17 @@ HAP-100K 生成 100,000 个透视相机对齐的物体放置样本：
 Phase 1 执行：
 
 1. 加载 3D-FRONT 场景与 3D-FUTURE 资产；
-2. 过滤有效物体少于 2 个的场景，稳定随机选择剔除目标，并为初始 before 保留至少 2 个物体；
-3. 建立支撑 DAG 与逐步场景补全轨迹；
+2. 过滤有效物体少于 2 个的场景，从支撑 DAG 当前叶子中稳定随机选择剔除目标，并为初始 before 保留至少 2 个物体；
+3. 将叶子剔除集合按父物体优先的拓扑顺序重建，形成逐步场景补全轨迹；
 4. 解析地板、物体表面、墙面和天花板支撑平面；
-5. 保持目标旋转与尺度，生成 1 个原始位姿和最多 6 个支撑面平移位姿；
-6. 使用保守 SAT 验证支撑、房间边界和碰撞状态；
-7. 渲染固定位置透视相机及轻微旋转、缩放增强；
+5. 保持目标旋转与尺度，生成 1 个原始位姿和最多 8 个支撑面平移位姿；
+6. 使用 128×128 SAT 有效性网格及四角逻辑与采样验证房间边界和碰撞状态；
+7. 每个位姿渲染 2 个带轻微旋转、缩放变化的透视相机视角；
 8. 在三维支撑平面生成半径 1.0 m、3σ 截断的米制高斯；
 9. 将米制高斯与房间包含/SAT 碰撞 mask、depth first-hit mask 组合后投影到相机图像，并显式校验目标锚点无遮挡；
-10. 生成 `instruction_spec` 并写入 `metadata.pending.jsonl`。
+10. 使用 before 实例 first-hit 分割筛选可见像素不少于 64 的关系参考物，生成 `instruction_spec` 并写入 `metadata.pending.jsonl`。
 
-同一目标的平移候选共享相机、`before RGB` 和 `before depth`，各候选独立生成 `after RGB` 与投影 GT。
+同一目标的平移候选共享两组相机、`before RGB`、`before depth` 和实例可见性结果，各候选独立生成 `after RGB` 与投影 GT。
 相机以目标候选锚点集合为构图参考，加入最大 0.18 倍房间跨度的确定性水平偏移，使目标分布在画面不同位置。从四个房间角中确定性采样观察方向，并根据房间三维 AABB 的实际投影求解距离，使包围框覆盖率达到 1.15，且地面 AABB 至少一对对角顶点同时超出屏幕边界 2% 图像尺寸。
 
 Phase 1 按最终配额的 110% 建立几何候选池，Phase 2 按 80K/10K/10K 汇总通过文本契约的完成样本。
@@ -65,7 +65,7 @@ export HF_HUB_CACHE=/mnt/f/models/HAP/huggingface/hub
 export TORCH_HOME=/mnt/f/models/HAP/torch
 ```
 
-API 配置由 `/mnt/e/project/HAP/sage/.env` 提供：
+API 配置由 `/mnt/e/project/SAGE/.env` 提供：
 
 ```dotenv
 DASHSCOPE_API_KEY=...
@@ -160,11 +160,12 @@ python hap/tests/run_generation_checks.py
 验证覆盖：
 
 - 逐步轨迹每步加入一个目标；
-- 支撑 DAG 排序；
+- 支撑 DAG 叶子剔除闭包与父物体优先重建；
 - 固定旋转平移；
 - 靠墙目标沿墙平移；
-- 保守 SAT 碰撞判断；
+- 128×128 SAT 网格与四角保守采样；
 - 透视相机投影；
 - 三维支撑平面高斯投影；
+- 实例 first-hit 关系参考物可见性；
 - Phase 1 端到端 v2 文件生成；
 - Phase 2 结构化文本契约。

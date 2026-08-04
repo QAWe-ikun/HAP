@@ -29,16 +29,17 @@ class RelationStructurer:
         camera: CameraSpec,
     ) -> dict:
         anchor = np.asarray(final_anchor_world_xyz, dtype=np.float64)
+        support_reference = support.support_object_id or support.surface_id
+        visible_objects = list(visible_objects)
         references = []
         for obj in visible_objects:
-            if obj.geom_name == target.geom_name:
+            if obj.geom_name in {target.geom_name, support_reference}:
                 continue
             position = np.asarray(obj.pos, dtype=np.float64)
             distance = float(np.linalg.norm((position - anchor)[[0, 2]]))
             references.append((distance, obj, position))
         references.sort(key=lambda item: item[0])
 
-        support_reference = support.support_object_id or support.surface_id
         relations: List[dict] = []
         mentioned: List[str] = [support_reference]
         if references:
@@ -94,4 +95,5 @@ class RelationStructurer:
             "room_region": "near_wall" if support.type == "wall" else "support_region",
             "mentioned_reference_ids": list(dict.fromkeys(mentioned)),
             "forbidden_reference_ids": list(dict.fromkeys(forbidden_object_ids)),
+            "visible_reference_ids": [obj.geom_name for obj in visible_objects],
         }

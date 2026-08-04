@@ -76,7 +76,8 @@ class SupportPlaneHeatmapGenerator:
         return self.radius_m / self.truncate_sigma
 
     @staticmethod
-    def _bilinear(grid: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    def _conservative_cell_values(grid: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """Mark a query valid only when all four corners of its grid cell are valid."""
         h, w = grid.shape
         x0 = np.floor(x).astype(int)
         y0 = np.floor(y).astype(int)
@@ -84,13 +85,11 @@ class SupportPlaneHeatmapGenerator:
         y1 = np.clip(y0 + 1, 0, h - 1)
         x0 = np.clip(x0, 0, w - 1)
         y0 = np.clip(y0, 0, h - 1)
-        wx = x - x0
-        wy = y - y0
         return (
-            grid[y0, x0] * (1 - wx) * (1 - wy)
-            + grid[y0, x1] * wx * (1 - wy)
-            + grid[y1, x0] * (1 - wx) * wy
-            + grid[y1, x1] * wx * wy
+            grid[y0, x0]
+            & grid[y0, x1]
+            & grid[y1, x0]
+            & grid[y1, x1]
         )
 
     def prepare_projection(
@@ -145,17 +144,17 @@ class SupportPlaneHeatmapGenerator:
             & (grid_y <= self.validity_grid_size - 1)
         )
 
-        sampled_valid = np.zeros((camera.height, camera.width), dtype=np.float32)
+        sampled_valid = np.zeros((camera.height, camera.width), dtype=bool)
         if np.any(in_box):
-            sampled_valid[in_box] = self._bilinear(
-                grid_valid.astype(np.float32), grid_x[in_box], grid_y[in_box]
+            sampled_valid[in_box] = self._conservative_cell_values(
+                grid_valid, grid_x[in_box], grid_y[in_box]
             )
 
         homogeneous = np.concatenate((points, np.ones((*points.shape[:2], 1))), axis=-1)
         camera_points = homogeneous @ camera.world_to_camera.T
         plane_depth = -camera_points[..., 2]
         visible = (depth > 0) & (np.abs(depth - plane_depth) <= self.visibility_tolerance_m)
-        collision_mask = in_box & (sampled_valid >= 0.5)
+        collision_mask = in_box & sampled_valid
         visibility_mask = in_box & visible
         return SupportProjectionContext(
             s=s.astype(np.float32),

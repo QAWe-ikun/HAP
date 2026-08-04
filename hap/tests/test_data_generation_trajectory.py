@@ -50,6 +50,39 @@ def test_trajectory_orders_large_footprints_first():
     ]
 
 
+def test_random_leaf_removal_keeps_support_dag_closed_and_reconstructs_parent_first():
+    objects = [
+        SimpleNamespace(geom_name=name, size=[1.0, 1.0, 1.0])
+        for name in ("table", "book", "cup", "chair")
+    ]
+    parent_by_child = {
+        "table": None,
+        "book": "table",
+        "cup": "book",
+        "chair": None,
+    }
+    support_by_id = {
+        name: (SimpleNamespace(support_object_id=parent), None)
+        for name, parent in parent_by_child.items()
+    }
+    generator = _generator("support_dag_footprint_desc")
+
+    for seed in range(32):
+        selected = generator._select_support_closed_objects(
+            objects,
+            support_by_id,
+            max_removable=3,
+            rng=np.random.default_rng(seed),
+        )
+        selected_ids = [obj.geom_name for obj in selected]
+        selected_set = set(selected_ids)
+        for child, parent in parent_by_child.items():
+            if parent in selected_set:
+                assert child in selected_set
+            if child in selected_set and parent in selected_set:
+                assert selected_ids.index(parent) < selected_ids.index(child)
+
+
 def test_api_structured_contract_restricts_references_and_covers_relations():
     spec = {
         "support": {"relation": "on", "reference_id": "room_floor"},
