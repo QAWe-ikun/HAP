@@ -39,6 +39,10 @@ class GeometryValidation:
     def valid(self) -> bool:
         return all(asdict(self).values())
 
+    @property
+    def collision_mask_valid(self) -> bool:
+        return self.room_contained and self.sat_collision_free
+
     def to_metadata(self) -> dict:
         result = asdict(self)
         result["conservative_geometry"] = True

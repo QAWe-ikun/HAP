@@ -62,9 +62,10 @@ class CameraSpec:
     room_bbox_coverage_ratio: float = 0.0
     room_bbox_uv: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     room_bbox_exceeds_image: bool = False
-    room_bbox_diagonal_outside: bool = False
-    room_bbox_outside_diagonal: str = ""
-    room_bbox_diagonal_uv: Tuple[Tuple[float, float], Tuple[float, float]] = (
+    room_aabb_diagonal_outside: bool = False
+    room_aabb_diagonal_outside_margin_px: float = 0.0
+    room_aabb_outside_diagonal_indices: Tuple[int, int] = (-1, -1)
+    room_aabb_diagonal_uv: Tuple[Tuple[float, float], Tuple[float, float]] = (
         (0.0, 0.0),
         (0.0, 0.0),
     )
@@ -131,9 +132,14 @@ class CameraSpec:
                 "room_bbox_coverage_ratio": self.room_bbox_coverage_ratio,
                 "room_bbox_uv": list(self.room_bbox_uv),
                 "room_bbox_exceeds_image": self.room_bbox_exceeds_image,
-                "room_bbox_diagonal_outside": self.room_bbox_diagonal_outside,
-                "room_bbox_outside_diagonal": self.room_bbox_outside_diagonal,
-                "room_bbox_diagonal_uv": [list(point) for point in self.room_bbox_diagonal_uv],
+                "room_aabb_diagonal_outside": self.room_aabb_diagonal_outside,
+                "room_aabb_diagonal_outside_margin_px": (
+                    self.room_aabb_diagonal_outside_margin_px
+                ),
+                "room_aabb_outside_diagonal_indices": list(
+                    self.room_aabb_outside_diagonal_indices
+                ),
+                "room_aabb_diagonal_uv": [list(point) for point in self.room_aabb_diagonal_uv],
             },
         }
 
@@ -150,6 +156,7 @@ class PerspectiveRenderer:
         room_height: float = 2.8,
         room_bbox_coverage_ratio: float = 1.15,
         focus_jitter_ratio: float = 0.18,
+        room_diagonal_margin_ratio: float = 0.02,
     ):
         self.image_size = int(image_size)
         self.vertical_fov_degrees = float(vertical_fov_degrees)
@@ -160,16 +167,28 @@ class PerspectiveRenderer:
         self.room_height = float(room_height)
         self.room_bbox_coverage_ratio = float(room_bbox_coverage_ratio)
         self.focus_jitter_ratio = float(focus_jitter_ratio)
+        self.room_diagonal_margin_ratio = float(room_diagonal_margin_ratio)
         if self.room_bbox_coverage_ratio <= 1.0:
             raise ValueError("room_bbox_coverage_ratio must exceed 1.0")
         if not 0.0 <= self.focus_jitter_ratio <= 0.5:
             raise ValueError("focus_jitter_ratio must be in [0, 0.5]")
+        if not 0.0 <= self.room_diagonal_margin_ratio <= 0.25:
+            raise ValueError("room_diagonal_margin_ratio must be in [0, 0.25]")
 
     def _room_bbox_corners(self, bounds_bottom: Sequence[Sequence[float]]) -> np.ndarray:
         bounds = np.asarray(bounds_bottom, dtype=np.float64)
         floor_y = float(np.median(bounds[:, 1]))
-        floor = bounds.copy()
-        floor[:, 1] = floor_y
+        x_min, x_max = float(bounds[:, 0].min()), float(bounds[:, 0].max())
+        z_min, z_max = float(bounds[:, 2].min()), float(bounds[:, 2].max())
+        floor = np.array(
+            [
+                [x_min, floor_y, z_min],
+                [x_max, floor_y, z_min],
+                [x_max, floor_y, z_max],
+                [x_min, floor_y, z_max],
+            ],
+            dtype=np.float64,
+        )
         ceiling = floor.copy()
         ceiling[:, 1] = floor_y + self.room_height
         return np.concatenate((floor, ceiling), axis=0)
@@ -187,25 +206,33 @@ class PerspectiveRenderer:
         )
         return coverage, (float(u_min), float(v_min), float(u_max), float(v_max))
 
-    @staticmethod
-    def _outside_bbox_diagonal(
+    def _outside_room_aabb_diagonal(
+        self,
         camera: CameraSpec,
-        bbox: Tuple[float, float, float, float],
-    ) -> Tuple[bool, str, Tuple[Tuple[float, float], Tuple[float, float]]]:
-        u_min, v_min, u_max, v_max = bbox
+        floor_aabb_corners: np.ndarray,
+    ) -> Tuple[bool, Tuple[int, int], Tuple[Tuple[float, float], Tuple[float, float]]]:
+        points = np.asarray(floor_aabb_corners, dtype=np.float64)
+        uv, depth = camera.project(points)
+        margin = self.room_diagonal_margin_ratio * min(camera.width, camera.height)
 
         def outside(point: Tuple[float, float]) -> bool:
             u, v = point
-            return u < 0 or v < 0 or u > camera.width - 1 or v > camera.height - 1
+            return (
+                u < -margin
+                or v < -margin
+                or u > camera.width - 1 + margin
+                or v > camera.height - 1 + margin
+            )
 
-        pairs = (
-            ("top_left_to_bottom_right", ((u_min, v_min), (u_max, v_max))),
-            ("top_right_to_bottom_left", ((u_max, v_min), (u_min, v_max))),
-        )
-        for name, pair in pairs:
-            if outside(pair[0]) and outside(pair[1]):
-                return True, name, pair
-        return False, "", pairs[0][1]
+        if len(points) != 4:
+            return False, (-1, -1), ((0.0, 0.0), (0.0, 0.0))
+        pairs = [(0, 2), (1, 3)]
+        for i, j in pairs:
+            pair_uv = (tuple(map(float, uv[i])), tuple(map(float, uv[j])))
+            if depth[i] > 0.03 and depth[j] > 0.03 and outside(pair_uv[0]) and outside(pair_uv[1]):
+                return True, (i, j), pair_uv
+        i, j = pairs[0]
+        return False, (-1, -1), (tuple(map(float, uv[i])), tuple(map(float, uv[j])))
 
     def _framed_camera(
         self,
@@ -215,6 +242,7 @@ class PerspectiveRenderer:
         roll: float,
         camera_id: str,
         corners: np.ndarray,
+        floor_aabb_corners: np.ndarray,
         yaw: float,
         pitch: float,
         zoom: float,
@@ -239,7 +267,7 @@ class PerspectiveRenderer:
                 roll_delta_deg=roll,
                 zoom_factor=zoom,
                 orbit_azimuth_deg=orbit_azimuth,
-                framing_mode="room_bbox_crop",
+                framing_mode="room_diagonal_crop",
                 focus_world_xyz=tuple(map(float, focus)),
                 focus_offset_world_xyz=tuple(map(float, focus_offset)),
                 camera_distance_m=float(distance),
@@ -247,7 +275,9 @@ class PerspectiveRenderer:
 
         def meets_crop_constraint(camera: CameraSpec) -> bool:
             coverage, bbox = self._bbox_projection(camera, corners)
-            diagonal_outside, _, _ = self._outside_bbox_diagonal(camera, bbox)
+            diagonal_outside, _, _ = self._outside_room_aabb_diagonal(
+                camera, floor_aabb_corners
+            )
             return coverage >= self.room_bbox_coverage_ratio and diagonal_outside
 
         low = 0.35 * span
@@ -267,7 +297,9 @@ class PerspectiveRenderer:
 
         camera = make(low)
         coverage, bbox = self._bbox_projection(camera, corners)
-        diagonal_outside, diagonal_name, diagonal_uv = self._outside_bbox_diagonal(camera, bbox)
+        diagonal_outside, diagonal_indices, diagonal_uv = self._outside_room_aabb_diagonal(
+            camera, floor_aabb_corners
+        )
         u_min, v_min, u_max, v_max = bbox
         exceeds = (
             u_min < 0
@@ -281,9 +313,12 @@ class PerspectiveRenderer:
                 "room_bbox_coverage_ratio": float(coverage),
                 "room_bbox_uv": bbox,
                 "room_bbox_exceeds_image": bool(exceeds),
-                "room_bbox_diagonal_outside": bool(diagonal_outside),
-                "room_bbox_outside_diagonal": diagonal_name,
-                "room_bbox_diagonal_uv": diagonal_uv,
+                "room_aabb_diagonal_outside": bool(diagonal_outside),
+                "room_aabb_diagonal_outside_margin_px": float(
+                    self.room_diagonal_margin_ratio * min(camera.width, camera.height)
+                ),
+                "room_aabb_outside_diagonal_indices": diagonal_indices,
+                "room_aabb_diagonal_uv": diagonal_uv,
             }
         )
 
@@ -338,6 +373,7 @@ class PerspectiveRenderer:
             np.cos(elevation_rad) * np.sin(azimuth_rad),
         ]))
         corners = self._room_bbox_corners(bounds_bottom)
+        floor_aabb_corners = corners[:4]
         return self._framed_camera(
             focus=center,
             direction=direction,
@@ -345,6 +381,7 @@ class PerspectiveRenderer:
             roll=roll,
             camera_id=camera_id,
             corners=corners,
+            floor_aabb_corners=floor_aabb_corners,
             yaw=yaw,
             pitch=pitch,
             zoom=zoom,

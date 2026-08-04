@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 from pathlib import Path
 from typing import Dict, List
@@ -48,6 +49,19 @@ class SampleSaver:
             handle.flush()
             os.fsync(handle.fileno())
 
+    def save_scene_snapshot(self, scene_name: str, source_path: Path) -> tuple[str, str]:
+        source = Path(source_path)
+        payload = source.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        relative = Path("scenes") / f"{scene_name}.json"
+        destination = self.output_dir / relative
+        if not destination.exists() or hashlib.sha256(destination.read_bytes()).hexdigest() != digest:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            temporary = destination.with_name(destination.name + ".tmp")
+            temporary.write_bytes(payload)
+            os.replace(temporary, destination)
+        return relative.as_posix(), digest
+
     def has_pending_sample(self, split: str, sample_id: str) -> bool:
         return sample_id in self.completed_ids[split]
 
@@ -86,7 +100,7 @@ class SampleSaver:
             paths[key] = f"{scene_name}/{relative}"
         record = dict(metadata)
         record.update({
-            "schema_version": "2.0",
+            "schema_version": "2.1",
             "sample_id": sample_id,
             "generation_status": "text_pending",
             "split": split,

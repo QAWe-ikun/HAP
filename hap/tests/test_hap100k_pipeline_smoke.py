@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
@@ -62,12 +63,13 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
                 "vlm": {"backend": "api", "cache_enabled": False},
             },
         }
-        counts = HeatmapDataGenerator(config).run_phase1()
+        phase1_generator = HeatmapDataGenerator(config)
+        counts = phase1_generator.run_phase1()
         assert counts["train"] > 0
         pending_path = output_dir / "train" / "metadata.pending.jsonl"
         records = [json.loads(line) for line in pending_path.read_text(encoding="utf-8").splitlines()]
         record = records[0]
-        assert record["schema_version"] == "2.0"
+        assert record["schema_version"] == "2.1"
         assert record["generation_status"] == "text_pending"
         assert record["camera"]["projection"] == "perspective"
         assert record["heatmap"]["source_space"] == "3d_support_plane"
@@ -75,8 +77,44 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
         assert record["heatmap"]["diameter_m"] == 2.0
         assert record["heatmap"]["radius_m"] == 1.0
         assert record["heatmap"]["sigma_world_m"] == 1.0 / 3.0
+        assert record["heatmap"]["mask_application"] == "collision_and_depth_first"
+        assert record["heatmap"]["support_parser_mask"] == "none"
         assert record["validation"]["target_anchor_unoccluded"] is True
         assert record["augmentation"]["rotation_changed"] is False
+        scene_state = record["scene_state"]
+        scene_edit = record["scene_edit"]
+        target_id = record["target"]["geom_name"]
+        assert scene_edit["operation"] == "add_object"
+        assert target_id not in scene_state["before"]["visible_object_ids"]
+        assert target_id in scene_state["before"]["excluded_object_ids"]
+        assert set(scene_state["after"]["visible_object_ids"]) == {
+            *scene_state["before"]["visible_object_ids"],
+            target_id,
+        }
+        assert scene_edit["object"]["geom_name"] == target_id
+        assert scene_edit["object"]["translation_xyz"] == record["target"]["final_object_origin_xyz"]
+        assert scene_edit["object"]["rotation_xyzw"] == record["target"]["rotation_xyzw"]
+        assert scene_edit["object"]["transform_order"] == ["scale", "rotate", "translate"]
+        asset_path = model_dir / scene_edit["object"]["asset_relative_path"]
+        assert asset_path.exists()
+        scene_snapshot = output_dir / scene_state["scene_ref"]
+        assert scene_snapshot.exists()
+        assert hashlib.sha256(scene_snapshot.read_bytes()).hexdigest() == scene_state["scene_sha256"]
+
+        snapshot_data = json.loads(scene_snapshot.read_text(encoding="utf-8"))
+        full_scene, rebuilt_objects = phase1_generator.scene_builder.build_scene(snapshot_data)
+        before_ids = set(scene_state["before"]["visible_object_ids"])
+        for rebuilt in rebuilt_objects:
+            if rebuilt.geom_name not in before_ids:
+                full_scene.delete_geometry(rebuilt.geom_name)
+        rebuilt_target = next(item for item in rebuilt_objects if item.geom_name == target_id)
+        rebuilt_after = phase1_generator._scene_with_candidate(
+            full_scene,
+            rebuilt_target,
+            scene_edit["object"]["translation_xyz"],
+        )
+        assert target_id not in full_scene.geometry
+        assert target_id in rebuilt_after.geometry
         for relative in record["paths"].values():
             assert (output_dir / "train" / relative).exists()
         assert Image.open(output_dir / "train" / record["paths"]["before_rgb"]).size == (128, 128)

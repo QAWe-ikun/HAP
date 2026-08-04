@@ -161,6 +161,7 @@ class SceneBuilder:
                 geom_name=geom_name,
                 jid=jid,
                 model_id=model_id,
+                asset_relative_path=str(model_path.relative_to(self.model_dir)),
                 desc=desc,
                 pos=pos,
                 rot=rot,

@@ -179,9 +179,9 @@ G(s,t)=
 \end{cases}
 $$
 
-Each pixel ray is intersected with the support plane, and the metric Gaussian is sampled at that first visible intersection. We multiply it by the fixed-rotation footprint-validity mask and the depth first-hit visibility mask. In particular, the projected target anchor is accepted only when its scene first-hit depth agrees with the anchor depth within the visibility tolerance, so anchors occluded by other objects are excluded. The resulting camera-aligned supervision is stored at $512\times512$ resolution.
+Each pixel ray is intersected with the resolved plane, and the metric Gaussian is sampled at that intersection. We multiply it by a fixed-rotation collision mask containing room-containment and SAT obstacle checks, and by the depth first-hit visibility mask. Support-parser predicates such as support containment, support contact, and relation-specific motion rules gate candidate generation but are not rasterized into the heatmap. In particular, the projected target anchor is accepted only when its scene first-hit depth agrees with the anchor depth within the visibility tolerance, so anchors occluded by other objects are excluded. The resulting camera-aligned supervision is stored at $512\times512$ resolution.
 
-The training camera uses a deterministic close-range crop. Its focus is offset from the mean candidate anchor by a scene-scale random displacement, so the target is not forced to the image center. Camera distance is chosen as the farthest distance for which the projected 3D room bounding box has at least one diagonal pair with both endpoints outside the image, while retaining an overall projected coverage ratio of at least $1.15$.
+The training camera uses a deterministic close-range crop. Its focus is offset from the mean candidate anchor by a scene-scale random displacement, so the target is not forced to the image center. Camera distance is chosen as the farthest distance for which at least one opposite pair of floor-level vertices from the room's world-coordinate AABB projects beyond the image at both endpoints with a 2% image-size safety margin, while the projected 3D room AABB retains an overall coverage ratio of at least $1.15$.
 
 The model is trained with weighted binary cross entropy:
 

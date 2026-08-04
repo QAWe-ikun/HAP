@@ -7,7 +7,7 @@ from typing import Callable, Optional, Sequence, Tuple
 import numpy as np
 
 from .perspective_renderer import CameraSpec
-from .support_resolver import SupportPlane, point_in_polygon
+from .support_resolver import SupportPlane
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,9 @@ class SupportProjectionContext:
 
     s: np.ndarray
     t: np.ndarray
-    valid_mask: np.ndarray
+    projectable_mask: np.ndarray
+    collision_mask: np.ndarray
+    visibility_mask: np.ndarray
     scene_depth: np.ndarray
 
 
@@ -153,11 +155,14 @@ class SupportPlaneHeatmapGenerator:
         camera_points = homogeneous @ camera.world_to_camera.T
         plane_depth = -camera_points[..., 2]
         visible = (depth > 0) & (np.abs(depth - plane_depth) <= self.visibility_tolerance_m)
-        valid_mask = in_box & visible & (sampled_valid >= 0.5)
+        collision_mask = in_box & (sampled_valid >= 0.5)
+        visibility_mask = in_box & visible
         return SupportProjectionContext(
             s=s.astype(np.float32),
             t=t.astype(np.float32),
-            valid_mask=valid_mask,
+            projectable_mask=finite,
+            collision_mask=collision_mask,
+            visibility_mask=visibility_mask,
             scene_depth=depth,
         )
 
@@ -168,8 +173,8 @@ class SupportPlaneHeatmapGenerator:
     ) -> SupportValidityGrid:
         """Evaluate fixed-rotation footprint validity once for a target/support pair."""
         polygon = support.polygon_array
-        lo = polygon.min(axis=0)
-        hi = polygon.max(axis=0)
+        lo = polygon.min(axis=0) - self.radius_m
+        hi = polygon.max(axis=0) + self.radius_m
         s_values = np.linspace(lo[0], hi[0], self.validity_grid_size)
         t_values = np.linspace(lo[1], hi[1], self.validity_grid_size)
         ss, tt = np.meshgrid(s_values, t_values)
@@ -177,8 +182,7 @@ class SupportPlaneHeatmapGenerator:
         for row in range(self.validity_grid_size):
             for col in range(self.validity_grid_size):
                 st = np.array([ss[row, col], tt[row, col]])
-                if point_in_polygon(st, polygon):
-                    grid_valid[row, col] = validity_fn(st) if validity_fn else True
+                grid_valid[row, col] = validity_fn(st) if validity_fn else True
         return SupportValidityGrid(
             lo=lo,
             hi=hi,
@@ -206,8 +210,10 @@ class SupportPlaneHeatmapGenerator:
             (context.s - anchor_st[0]) ** 2 + (context.t - anchor_st[1]) ** 2
         )
         heatmap = np.exp(-0.5 * (distance_m / self.sigma_m) ** 2).astype(np.float32)
-        heatmap[distance_m > self.radius_m] = 0.0
-        heatmap *= context.valid_mask
+        heatmap[(distance_m > self.radius_m) | ~context.projectable_mask] = 0.0
+        heatmap[~np.isfinite(heatmap)] = 0.0
+        heatmap *= context.collision_mask
+        heatmap *= context.visibility_mask
         max_value = float(heatmap.max())
         if max_value > 0:
             heatmap /= max_value
@@ -239,7 +245,7 @@ class SupportPlaneHeatmapGenerator:
         )
         return ProjectedHeatmapResult(
             heatmap=heatmap.astype(np.float32),
-            valid_mask=context.valid_mask.astype(np.uint8),
+            valid_mask=(context.collision_mask & context.visibility_mask).astype(np.uint8),
             projected_peak_uv=(float(u), float(v)),
             projected_depth_m=float(peak_depth[0]),
             diameter_m=self.diameter_m,

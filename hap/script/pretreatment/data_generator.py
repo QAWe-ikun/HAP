@@ -140,6 +140,7 @@ class HeatmapDataGenerator:
             room_height=support_cfg.get("room_height", 2.8),
             room_bbox_coverage_ratio=camera_cfg.get("room_bbox_coverage_ratio", 1.15),
             focus_jitter_ratio=camera_cfg.get("focus_jitter_ratio", 0.18),
+            room_diagonal_margin_ratio=camera_cfg.get("room_diagonal_margin_ratio", 0.02),
         )
         self.object_renderer = PerspectiveRenderer(image_size=self.object_image_size)
         heatmap_cfg = generation.get("heatmap", {})
@@ -299,7 +300,7 @@ class HeatmapDataGenerator:
 
     def _manifest(self) -> dict:
         return {
-            "schema_version": "2.0",
+            "schema_version": "2.1",
             "dataset_name": "HAP-100K",
             "target_samples": self.target_samples,
             "phase1_geometry_targets": self.geometry_target_samples,
@@ -317,15 +318,19 @@ class HeatmapDataGenerator:
                 "sigma_m": self.heatmap_generator.sigma_m,
                 "truncate_sigma": self.heatmap_generator.truncate_sigma,
                 "diameter_definition": "support_plane_metric_cutoff",
+                "mask_application": "collision_and_depth_first",
+                "support_parser_mask": "none",
+                "valid_mask_usage": "heatmap_intersection",
                 "normalization": "max",
                 "storage": "uint8_png",
             },
             "camera": {
                 "projection": "perspective",
-                "position_mode": "room_bbox_crop",
+                "position_mode": "room_diagonal_crop",
                 "room_bbox_coverage_ratio": self.renderer.room_bbox_coverage_ratio,
                 "focus_jitter_ratio": self.renderer.focus_jitter_ratio,
-                "diagonal_outside_required": True,
+                "room_diagonal_margin_ratio": self.renderer.room_diagonal_margin_ratio,
+                "room_floor_aabb_diagonal_outside_required": True,
             },
             "augmentation": {
                 "object_rotation": "fixed",
@@ -361,6 +366,9 @@ class HeatmapDataGenerator:
         trajectory,
         instruction_spec,
         scene_json,
+        scene_ref,
+        scene_sha256,
+        before_object_ids,
     ):
         peak_u, peak_v = heatmap.projected_peak_uv
         peak_row, peak_col = np.unravel_index(np.argmax(heatmap.heatmap), heatmap.heatmap.shape)
@@ -404,11 +412,48 @@ class HeatmapDataGenerator:
                 "sigma_world_m": heatmap.sigma_world_m,
                 "truncate_sigma": heatmap.truncate_sigma,
                 "diameter_definition": "support_plane_metric_cutoff",
+                "mask_application": "collision_and_depth_first",
+                "support_parser_mask": "none",
+                "valid_mask_usage": "heatmap_intersection",
                 "normalization": "max",
                 "peak_value": float(heatmap.heatmap.max()),
                 "visible": heatmap.visible,
             },
             "trajectory": trajectory,
+            "scene_state": {
+                "scene_ref": scene_ref,
+                "scene_sha256": scene_sha256,
+                "coordinate_frame": "world",
+                "linear_unit": "meter",
+                "before": {
+                    "visible_object_ids": before_object_ids,
+                    "excluded_object_ids": [
+                        target.geom_name,
+                        *trajectory["remaining_after_object_ids"],
+                    ],
+                },
+                "after": {
+                    "visible_object_ids": [*before_object_ids, target.geom_name],
+                    "added_object_id": target.geom_name,
+                },
+            },
+            "scene_edit": {
+                "operation": "add_object",
+                "source_state": "before",
+                "result_state": "after",
+                "object": {
+                    "instance_id": target.instance_id,
+                    "geom_name": target.geom_name,
+                    "jid": target.jid,
+                    "model_id": target.model_id,
+                    "asset_relative_path": target.asset_relative_path,
+                    "asset_root": str(self.model_dir),
+                    "transform_order": ["scale", "rotate", "translate"],
+                    "scale_xyz": target.scale_jid,
+                    "rotation_xyzw": target.rot,
+                    "translation_xyz": candidate.object_origin_world_xyz,
+                },
+            },
             "validation": {
                 "target_anchor_in_frame": heatmap.anchor_in_frame,
                 "support_visible": heatmap.visible,
@@ -422,7 +467,10 @@ class HeatmapDataGenerator:
             },
             "provenance": {
                 "scene_json": str(scene_json),
-                "generator_version": "hap_dataset_v2",
+                "scene_ref": scene_ref,
+                "scene_sha256": scene_sha256,
+                "model_root": str(self.model_dir),
+                "generator_version": "hap_dataset_v2.1",
                 "random_seed": self.seed,
             },
         })
@@ -431,6 +479,8 @@ class HeatmapDataGenerator:
         self.phase1_counters[split]["scenes"] += 1
         with open(json_path, "r", encoding="utf-8") as handle:
             scene_data = json.load(handle)
+        scene_name = json_path.stem
+        scene_ref, scene_sha256 = self.sample_saver.save_scene_snapshot(scene_name, json_path)
         scene, objects = self.scene_builder.build_scene(scene_data)
         bounds_bottom = self.scene_builder.extract_bounds_bottom(scene_data)
         if len(objects) < self.trajectory_min_objects or len(bounds_bottom) < 3:
@@ -453,7 +503,6 @@ class HeatmapDataGenerator:
 
         selected_ids = [obj.geom_name for obj in selected]
         room_polygon = np.asarray(bounds_bottom, dtype=np.float64)[:, [0, 2]]
-        scene_name = json_path.stem
         generated = 0
 
         for step_index, target in enumerate(selected):
@@ -461,6 +510,7 @@ class HeatmapDataGenerator:
                 break
             before_scene, _ = self._build_trajectory_scenes(scene, selected, step_index)
             visible_objects = [obj for obj in objects if obj.geom_name in before_scene.geometry]
+            before_object_ids = [obj.geom_name for obj in visible_objects]
             future_ids = selected_ids[step_index + 1:]
             support, original_anchor = support_by_id[target.geom_name]
             if support.support_object_id and support.support_object_id not in before_scene.geometry:
@@ -500,7 +550,7 @@ class HeatmapDataGenerator:
             def validity_fn(st):
                 anchor = support.local_to_world(st)
                 position = anchor + offset
-                return validate_position(position).valid
+                return validate_position(position).collision_mask_valid
 
             validity_grid = self.heatmap_generator.build_validity_grid(
                 support=support,
@@ -578,7 +628,8 @@ class HeatmapDataGenerator:
                     metadata = self._metadata(
                         scene_name, split, target, support, original_anchor,
                         candidate, camera, projected, trajectory,
-                        instruction_spec, json_path,
+                        instruction_spec, json_path, scene_ref, scene_sha256,
+                        before_object_ids,
                     )
                     if self.sample_saver.save_pending_sample(
                         split=split,

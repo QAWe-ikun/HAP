@@ -242,7 +242,7 @@ movement_rule_valid = true
 
 ## 9. 相机与图像生成
 
-每个目标建立一个确定性的基础透视相机。目标全部几何候选锚点的均值形成构图参考点，再加入最大 `0.18` 倍房间跨度的稳定随机水平偏移，因此目标位置不会被固定在画面中心。垂直观察中心由锚点高度与房间中心高度融合。观察方向从四个房间角中按稳定随机种子选择，再施加轻微轨道旋转。相机通过房间三维包围框的实际投影二分求解满足条件的最远距离：覆盖率至少为 `1.15`，并且投影包围框至少一组斜对角端点同时位于屏幕外。焦距缩放后重新求解距离。
+每个目标建立一个确定性的基础透视相机。目标全部几何候选锚点的均值形成构图参考点，再加入最大 `0.18` 倍房间跨度的稳定随机水平偏移，因此目标位置不会被固定在画面中心。垂直观察中心由锚点高度与房间中心高度融合。观察方向从四个房间角中按稳定随机种子选择，再施加轻微轨道旋转。相机二分求解满足条件的最远距离：房间三维 AABB 覆盖率至少为 `1.15`，并且地面 AABB 的 `(xmin,zmin)-(xmax,zmax)` 或 `(xmax,zmin)-(xmin,zmax)` 至少一对顶点投影后同时超出屏幕边界 `0.02` 倍图像尺寸。焦距缩放后重新求解距离。
 
 推荐配置：
 
@@ -251,9 +251,10 @@ camera:
   projection: perspective
   image_size: 512
   variants_per_pose: 1
-  position_mode: room_bbox_crop
+  position_mode: room_diagonal_crop
   room_bbox_coverage_ratio: 1.15
   focus_jitter_ratio: 0.18
+  room_diagonal_margin_ratio: 0.02
   rotation_jitter:
     yaw_deg: [-8.0, 8.0]
     pitch_deg: [-5.0, 5.0]
@@ -305,7 +306,7 @@ M_valid = M_support AND M_containment AND M_SAT AND M_movement
 H_plane = G * M_valid
 ```
 
-目标 footprint 通过支撑包含和 SAT 决定合法锚点区域。`H_plane` 使用 `max = 1` 归一化，与加权 BCE 训练目标一致。
+目标 footprint 通过房间包含和 SAT 决定碰撞可行区域。支撑解析负责确定高斯所在平面、候选生成和中心锚点验收，其 `support_contained`、`support_contact_valid` 与运动关系规则不形成图像掩码。`H_plane` 使用 `max = 1` 归一化，与加权 BCE 训练目标一致。
 
 ## 11. 相机对齐 GT 投影
 
@@ -322,7 +323,7 @@ else:
     camera_heatmap[v, u] = 0
 ```
 
-`visible_from_camera` 使用完整 `before` 场景的 depth first-hit 距离执行可见性门控。目标锚点投影深度与场景 first-hit 深度的误差位于 `visibility_tolerance_m` 内时，`target_anchor_unoccluded=true`；其他物体先命中射线时，该候选进入 `occlusion_retry`。支撑平面覆盖地板、物体表面、墙面和天花板。
+`visible_from_camera` 使用完整 `before` 场景的 depth first-hit 距离执行可见性门控。最终 GT 为米制高斯、房间包含/SAT 碰撞 mask 与 depth first-hit mask 的交集。目标锚点投影深度与场景 first-hit 深度的误差位于 `visibility_tolerance_m` 内时，`target_anchor_unoccluded=true`；其他物体先命中射线时，该候选进入 `occlusion_retry`。支撑解析结果不作为额外图像掩码。
 
 相机热力图按最大值归一化，并保存为 512×512 uint8 PNG。透视投影自然产生随视角、距离和支撑面方向变化的高斯形状。
 
@@ -496,7 +497,7 @@ heatmap_data/
 
 ```json
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "dataset_name": "HAP-100K",
   "target_samples": {
     "train": 80000,
@@ -517,15 +518,19 @@ heatmap_data/
     "sigma_m": 0.333333,
     "truncate_sigma": 3.0,
     "diameter_definition": "support_plane_metric_cutoff",
+    "mask_application": "collision_and_depth_first",
+    "support_parser_mask": "none",
+    "valid_mask_usage": "heatmap_intersection",
     "normalization": "max",
     "storage": "uint8_png"
   },
   "camera": {
     "projection": "perspective",
-    "position_mode": "room_bbox_crop",
+    "position_mode": "room_diagonal_crop",
     "room_bbox_coverage_ratio": 1.15,
     "focus_jitter_ratio": 0.18,
-    "diagonal_outside_required": true,
+    "room_diagonal_margin_ratio": 0.02,
+    "room_floor_aabb_diagonal_outside_required": true,
     "yaw_jitter_deg": [-8.0, 8.0],
     "pitch_jitter_deg": [-5.0, 5.0],
     "roll_jitter_deg": [-2.0, 2.0],
@@ -576,7 +581,7 @@ heatmap_data/
 
 ```json
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "sample_id": "scene_000001_obj_0003_aug_001_cam_000",
   "generation_status": "complete",
   "split": "train",
@@ -689,16 +694,17 @@ heatmap_data/
       "zoom_factor": 1.05
     },
     "framing": {
-      "mode": "room_bbox_crop",
+      "mode": "room_diagonal_crop",
       "focus_world_xyz": [2.0, 1.4, 2.0],
       "focus_offset_world_xyz": [0.42, 0.0, -0.31],
       "camera_distance_m": 4.1,
       "room_bbox_coverage_ratio": 1.15,
       "room_bbox_uv": [-18.2, -6.4, 534.8, 497.1],
       "room_bbox_exceeds_image": true,
-      "room_bbox_diagonal_outside": true,
-      "room_bbox_outside_diagonal": "top_left_to_bottom_right",
-      "room_bbox_diagonal_uv": [[-18.2, -6.4], [534.8, 497.1]]
+      "room_aabb_diagonal_outside": true,
+      "room_aabb_diagonal_outside_margin_px": 10.24,
+      "room_aabb_outside_diagonal_indices": [0, 2],
+      "room_aabb_diagonal_uv": [[-18.2, 184.6], [534.8, 497.1]]
     }
   },
   "heatmap": {
@@ -712,6 +718,9 @@ heatmap_data/
     "sigma_world_m": 0.333333,
     "truncate_sigma": 3.0,
     "diameter_definition": "support_plane_metric_cutoff",
+    "mask_application": "collision_and_depth_first",
+    "support_parser_mask": "none",
+    "valid_mask_usage": "heatmap_intersection",
     "normalization": "max",
     "peak_value": 1.0,
     "visible": true
@@ -720,10 +729,41 @@ heatmap_data/
     "trajectory_id": "scene_000001_trajectory_000",
     "step_index": 2,
     "total_steps": 5,
-    "initial_removed_object_ids": [],
-    "placed_before_object_ids": [],
+    "initial_removed_object_ids": ["obj_0001", "obj_0002", "obj_0003"],
+    "placed_before_object_ids": ["obj_0001", "obj_0002"],
     "remaining_after_object_ids": [],
-    "order": "footprint_desc"
+    "order": "support_dag_footprint_desc"
+  },
+  "scene_state": {
+    "scene_ref": "scenes/scene_000001.json",
+    "scene_sha256": "...",
+    "coordinate_frame": "world",
+    "linear_unit": "meter",
+    "before": {
+      "visible_object_ids": ["obj_0000", "obj_0001", "obj_0002"],
+      "excluded_object_ids": ["obj_0003"]
+    },
+    "after": {
+      "visible_object_ids": ["obj_0000", "obj_0001", "obj_0002", "obj_0003"],
+      "added_object_id": "obj_0003"
+    }
+  },
+  "scene_edit": {
+    "operation": "add_object",
+    "source_state": "before",
+    "result_state": "after",
+    "object": {
+      "instance_id": 3,
+      "geom_name": "obj_0003",
+      "jid": "asset-id",
+      "model_id": "asset-id",
+      "asset_relative_path": "asset-id/normalized_model.glb",
+      "asset_root": "/mnt/d/3D-Dataset/3D-FUTURE-model",
+      "transform_order": ["scale", "rotate", "translate"],
+      "scale_xyz": [1.0, 1.0, 1.0],
+      "rotation_xyzw": [0.0, 0.7071, 0.0, 0.7071],
+      "translation_xyz": [2.0, 0.0, 2.1]
+    }
   },
   "validation": {
     "target_anchor_in_frame": true,
@@ -738,10 +778,12 @@ heatmap_data/
     "vlm_contract_valid": true
   },
   "provenance": {
-    "scene_json": "scenes/scene_000001.json",
-    "generator_version": "hap_dataset_v2",
-    "random_seed": 42,
-    "config_hash": "..."
+    "scene_json": "/mnt/d/3D-Dataset/dataset-ssr3dfront/scenes/scene_000001.json",
+    "scene_ref": "scenes/scene_000001.json",
+    "scene_sha256": "...",
+    "model_root": "/mnt/d/3D-Dataset/3D-FUTURE-model",
+    "generator_version": "hap_dataset_v2.1",
+    "random_seed": 42
   }
 }
 ```

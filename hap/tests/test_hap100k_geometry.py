@@ -4,13 +4,14 @@ import sys
 
 import numpy as np
 import trimesh
+from dataclasses import replace
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "script"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from pretreatment.components.conservative_sat import ConservativeSATValidator  # noqa: E402
+from pretreatment.components.conservative_sat import ConservativeSATValidator, GeometryValidation  # noqa: E402
 from pretreatment.components.perspective_renderer import CameraSpec, PerspectiveRenderer, look_at_pose  # noqa: E402
 from pretreatment.components.support_plane_heatmap import SupportPlaneHeatmapGenerator  # noqa: E402
 from pretreatment.components.support_resolver import SupportResolver  # noqa: E402
@@ -88,6 +89,24 @@ def test_floor_object_touching_wall_translates_along_same_wall():
     assert abs(normal_motion) < 1e-8
 
 
+def test_collision_mask_excludes_support_parser_flags():
+    validation = GeometryValidation(
+        support_contained=False,
+        room_contained=True,
+        sat_collision_free=True,
+        support_contact_valid=False,
+        movement_rule_valid=False,
+    )
+    assert not validation.valid
+    assert validation.collision_mask_valid
+    assert not GeometryValidation(
+        support_contained=True,
+        room_contained=True,
+        sat_collision_free=False,
+        support_contact_valid=True,
+    ).collision_mask_valid
+
+
 def test_perspective_camera_projects_look_target_to_image_center():
     position = np.array([3.0, 3.0, 3.0])
     target = np.array([0.0, 0.0, 0.0])
@@ -106,7 +125,7 @@ def test_perspective_camera_projects_look_target_to_image_center():
     assert np.allclose(uv[0], [127.5, 127.5], atol=1e-6)
 
 
-def test_room_bbox_crop_camera_exceeds_image_extent():
+def test_room_diagonal_crop_camera_places_room_aabb_opposite_corners_outside():
     renderer = PerspectiveRenderer(
         image_size=256,
         yaw_jitter_degrees=(0.0, 0.0),
@@ -122,17 +141,42 @@ def test_room_bbox_crop_camera_exceeds_image_extent():
     coverage, bbox = renderer._bbox_projection(camera, corners)
     assert coverage >= 1.15 - 1e-3
     assert camera.room_bbox_exceeds_image
-    assert camera.room_bbox_diagonal_outside
-    diagonal = camera.room_bbox_diagonal_uv
+    assert camera.room_aabb_diagonal_outside
+    diagonal = camera.room_aabb_diagonal_uv
+    margin = camera.room_aabb_diagonal_outside_margin_px
+    assert np.isclose(margin, 256 * 0.02)
     assert all(
-        point[0] < 0 or point[1] < 0 or point[0] > 255 or point[1] > 255
+        point[0] < -margin
+        or point[1] < -margin
+        or point[0] > 255 + margin
+        or point[1] > 255 + margin
         for point in diagonal
     )
-    assert camera.framing_mode == "room_bbox_crop"
+    assert camera.room_aabb_outside_diagonal_indices in ((0, 2), (1, 3))
+    assert camera.framing_mode == "room_diagonal_crop"
     assert bbox[0] < 0 or bbox[1] < 0 or bbox[2] > 255 or bbox[3] > 255
 
 
-def test_room_bbox_crop_does_not_force_target_to_image_center():
+def test_room_bbox_corners_are_derived_from_world_aabb():
+    bounds_bottom = [
+        [0.5, 0.0, 0.0],
+        [4.0, 0.0, 0.5],
+        [3.5, 0.0, 4.0],
+        [0.0, 0.0, 3.5],
+    ]
+    corners = PerspectiveRenderer(room_height=2.8)._room_bbox_corners(bounds_bottom)
+    assert np.allclose(
+        corners[:4],
+        [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 0.0, 4.0],
+            [0.0, 0.0, 4.0],
+        ],
+    )
+
+
+def test_room_diagonal_crop_does_not_force_target_to_image_center():
     renderer = PerspectiveRenderer(
         image_size=256,
         yaw_jitter_degrees=(0.0, 0.0),
@@ -151,7 +195,7 @@ def test_room_bbox_crop_does_not_force_target_to_image_center():
     assert depth[0] > 0
     assert np.linalg.norm(uv[0] - np.array([camera.cx, camera.cy])) > 5.0
     assert np.linalg.norm(np.asarray(camera.focus_offset_world_xyz)[[0, 2]]) > 0
-    assert camera.room_bbox_diagonal_outside
+    assert camera.room_aabb_diagonal_outside
 
 
 def test_support_plane_gaussian_projects_into_camera_coordinates():
@@ -200,6 +244,46 @@ def test_support_plane_gaussian_projects_into_camera_coordinates():
     row, col = np.unravel_index(np.argmax(result.heatmap), result.heatmap.shape)
     error = np.linalg.norm(np.array([col, row]) - np.asarray(result.projected_peak_uv))
     assert error < 4.0, (row, col, result.projected_peak_uv, error)
+
+
+def test_projected_gaussian_uses_collision_and_depth_first_masks():
+    support = SupportResolver().floor_plane(_room())
+    anchor = np.array([2.0, 0.0, 2.0])
+    camera = CameraSpec(
+        camera_id="cam_000",
+        width=128,
+        height=128,
+        fx=110.0,
+        fy=110.0,
+        cx=63.5,
+        cy=63.5,
+        camera_to_world=look_at_pose(np.array([5.0, 5.0, 5.0]), anchor),
+    )
+    origins, directions = camera.pixel_rays()
+    denominator = directions @ support.normal_array
+    distance = ((support.origin_array - origins) @ support.normal_array) / denominator
+    points = origins + distance[..., None] * directions
+    homogeneous = np.concatenate((points, np.ones((*points.shape[:2], 1))), axis=-1)
+    camera_points = homogeneous @ camera.world_to_camera.T
+    depth = -camera_points[..., 2]
+    depth[(distance <= 0) | ~np.isfinite(distance)] = 0
+    generator = SupportPlaneHeatmapGenerator(heatmap_size=128, radius_m=1.0)
+    context = generator.prepare_projection(support, camera, depth)
+    hidden_context = replace(
+        context,
+        visibility_mask=np.zeros_like(context.visibility_mask),
+    )
+    result = generator.generate(support, anchor, camera, projection_context=hidden_context)
+    assert not hidden_context.visibility_mask.any()
+    assert result.heatmap.max() == 0.0
+    colliding_context = replace(
+        context,
+        collision_mask=np.zeros_like(context.collision_mask),
+    )
+    colliding_result = generator.generate(
+        support, anchor, camera, projection_context=colliding_context
+    )
+    assert colliding_result.heatmap.max() == 0.0
 
 
 def test_support_plane_gaussian_rejects_occluded_anchor():
