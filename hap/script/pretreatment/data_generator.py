@@ -367,6 +367,7 @@ class HeatmapDataGenerator:
             },
             "camera": {
                 "projection": "perspective",
+                "variants_per_pose": self.camera_variants,
                 "position_mode": "room_diagonal_crop",
                 "room_bbox_coverage_ratio": self.renderer.room_bbox_coverage_ratio,
                 "focus_jitter_ratio": self.renderer.focus_jitter_ratio,
@@ -376,6 +377,8 @@ class HeatmapDataGenerator:
             "augmentation": {
                 "object_rotation": "fixed",
                 "object_translation": True,
+                "translations_per_object": self.augmenter.translations_per_object,
+                "max_translation_attempts": self.augmenter.max_attempts,
                 "wall_objects": "translate_along_original_wall",
                 "collision_check": "conservative_sat",
             },
@@ -625,6 +628,7 @@ class HeatmapDataGenerator:
                 "placed_before_object_ids": selected_ids[:step_index],
                 "remaining_after_object_ids": future_ids,
                 "order": self.trajectory_order,
+                "removal_selection": "random_dag_leaf",
             }
             offset = np.asarray(original_anchor.anchor_to_object_offset_xyz)
 

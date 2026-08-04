@@ -60,7 +60,7 @@ generation:
     source: "projected_3d_support_plane"
     radius_m: 1.0
     truncate_sigma: 3.0
-    validity_grid_size: 128
+    validity_grid_size: 64
     visibility_tolerance_m: 0.08
 
   relations:

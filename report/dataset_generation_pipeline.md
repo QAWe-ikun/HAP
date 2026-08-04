@@ -96,7 +96,7 @@ train 80% / val 10% / test 10%
 
 ## 5. 逐步场景补全
 
-场景加载后保留有效物体数至少为 2 的场景。系统以稳定随机种子选择最多 5 个剔除目标，剔除数量上限为 `scene_object_count - 2`，保证初始 `before` 至少包含 2 个物体。随机选中的目标再按支撑 DAG 和 XZ footprint 排序，并按顺序逐个恢复。当前轨迹至少包含 2 个剔除目标，因此可生成轨迹的场景实际包含至少 4 个有效物体。
+场景加载后保留有效物体数至少为 2 的场景。系统在支撑 DAG 中反复构造当前叶子集合，并以稳定随机种子从叶子中选择剔除目标。只有当一个支撑物的全部上层对象已经进入剔除集合后，该支撑物才成为可剔除叶子，因此初始 `before` 不包含失去支撑的悬空对象。剔除数量上限为 `scene_object_count - 2`，保证初始 `before` 至少包含 2 个物体。剔除集合随后按父物体优先的支撑拓扑和 XZ footprint 顺序逐个恢复。当前轨迹至少包含 2 个剔除目标，因此可生成轨迹的场景实际包含至少 4 个有效物体。
 
 示例：
 
@@ -172,7 +172,7 @@ object_origin = placement_anchor + anchor_to_object_offset
 
 ## 7. 平移增强
 
-候选位姿集合由 1 个原始位姿和最多 6 个支撑平面内的平移位姿组成。目标旋转、尺度、资产和 `anchor_to_object_offset` 保持固定。每个目标最多执行 192 次确定性采样尝试，以收集满足几何约束和最小间隔的增强位置。
+候选位姿集合由 1 个原始位姿和最多 8 个支撑平面内的平移位姿组成。目标旋转、尺度、资产和 `anchor_to_object_offset` 保持固定。每个目标最多执行 320 次确定性采样尝试，以收集满足几何约束和最小间隔的增强位置。
 
 ### 7.1 原始位姿
 
@@ -245,7 +245,7 @@ movement_rule_valid = true
 
 ## 9. 相机与图像生成
 
-每个目标建立一个确定性的基础透视相机。目标全部几何候选锚点的均值形成构图参考点，再加入最大 `0.18` 倍房间跨度的稳定随机水平偏移，因此目标位置不会被固定在画面中心。垂直观察中心由锚点高度与房间中心高度融合。观察方向从四个房间角中按稳定随机种子选择，再施加轻微轨道旋转。相机二分求解满足条件的最远距离：房间三维 AABB 覆盖率至少为 `1.15`，并且地面 AABB 的 `(xmin,zmin)-(xmax,zmax)` 或 `(xmax,zmin)-(xmin,zmax)` 至少一对顶点投影后同时超出屏幕边界 `0.02` 倍图像尺寸。焦距缩放后重新求解距离。
+每个目标建立两组确定性的增强透视相机。目标全部几何候选锚点的均值形成构图参考点，再加入最大 `0.18` 倍房间跨度的稳定随机水平偏移，因此目标位置不会被固定在画面中心。垂直观察中心由锚点高度与房间中心高度融合。观察方向从四个房间角中按稳定随机种子选择，再施加轻微轨道旋转。相机二分求解满足条件的最远距离：房间三维 AABB 覆盖率至少为 `1.15`，并且地面 AABB 的 `(xmin,zmin)-(xmax,zmax)` 或 `(xmax,zmin)-(xmin,zmax)` 至少一对顶点投影后同时超出屏幕边界 `0.02` 倍图像尺寸。焦距缩放后重新求解距离。
 
 推荐配置：
 
@@ -253,7 +253,7 @@ movement_rule_valid = true
 camera:
   projection: perspective
   image_size: 512
-  variants_per_pose: 1
+  variants_per_pose: 2
   position_mode: room_diagonal_crop
   room_bbox_coverage_ratio: 1.15
   focus_jitter_ratio: 0.18
@@ -274,7 +274,7 @@ fy_aug = zoom_factor * fy_base
 cx = cy = 255.5
 ```
 
-同一目标的原始位姿和平移候选共享相机参数、`before RGB` 与 `before depth`；每个候选独立渲染 `after RGB` 并投影 GT。同一条样本的 `before`、`after` 和 GT 使用相同的相机内外参。相机采样器选择锚点在画面内、支撑区域可见且参照物清晰的扰动参数。
+同一目标的原始位姿和平移候选共享每组相机参数、`before RGB`、`before depth` 与实例 first-hit 分割；每个候选独立渲染 `after RGB` 并投影 GT。同一条样本的 `before`、`after` 和 GT 使用相同的相机内外参。相机采样器选择锚点在画面内、支撑区域可见且参照物清晰的扰动参数。
 
 正式样本保存：
 
@@ -302,18 +302,18 @@ sigma_m = radius_m / truncate_sigma = 0.333333
 
 令 `r_m = sqrt((s-s0)^2 + (t-t0)^2)`。当 `r_m > radius_m` 时高斯值为零。图像像素仅用于相机射线采样，GT 尺寸由支撑平面中的米制距离决定。
 
-世界支撑平面合法区域：
+世界支撑平面碰撞有效区域：
 
 ```text
-M_valid = M_support AND M_containment AND M_SAT AND M_movement
-H_plane = G * M_valid
+M_collision = M_room_containment AND M_SAT
+H_plane = G * M_collision
 ```
 
 目标 footprint 通过房间包含和 SAT 决定碰撞可行区域。支撑解析负责确定高斯所在平面、候选生成和中心锚点验收，其 `support_contained`、`support_contact_valid` 与运动关系规则不形成图像掩码。`H_plane` 使用 `max = 1` 归一化，与加权 BCE 训练目标一致。
 
 ## 11. 相机对齐 GT 投影
 
-相机图像中的每个像素 `(u,v)`产生一条世界射线。射线与当前目标支撑平面相交后得到交点 `Q`，再从 `H_plane` 双线性采样。
+相机图像中的每个像素 `(u,v)` 产生一条世界射线。射线与当前目标支撑平面相交后得到交点 `Q`。支撑平面使用 64×64 网格执行固定旋转目标的 SAT 验证；查询点所在网格单元的四个角均通过 SAT 时，碰撞 mask 才标记为有效。
 
 ```python
 ray = camera.pixel_to_ray(u, v)
@@ -321,7 +321,7 @@ q = intersect_plane(ray, support_plane)
 
 if q is not None and support_valid(q) and visible_from_camera(q):
     s, t = support_plane.world_to_local(q)
-    camera_heatmap[v, u] = bilinear_sample(H_plane, s, t)
+    camera_heatmap[v, u] = gaussian_metric(s, t) * conservative_sat_cell(s, t)
 else:
     camera_heatmap[v, u] = 0
 ```
@@ -332,7 +332,7 @@ else:
 
 ## 12. Phase 1 文本结构
 
-Phase 1 从最终锚点、支撑关系、当前相机和 `before` 可见对象生成 `instruction_spec`。
+Phase 1 对 `before` 场景执行实例 first-hit 分割，统计每个几何实例在当前相机中的无遮挡像素数。可见像素数不少于 64 的对象进入关系候选集合，Phase 1 再从最终锚点、支撑关系、当前相机和该候选集合生成 `instruction_spec`。物体表面支撑实例同样满足该可见性阈值。
 
 ```json
 {
@@ -363,8 +363,9 @@ Phase 1 从最终锚点、支撑关系、当前相机和 `before` 可见对象�
     }
   ],
   "room_region": "near_wall",
-  "mentioned_reference_ids": ["desk_001", "sofa_002"],
-  "forbidden_reference_ids": ["future_object_004"]
+  "mentioned_reference_ids": ["room_floor", "desk_001", "sofa_002"],
+  "forbidden_reference_ids": ["future_object_004"],
+  "visible_reference_ids": ["desk_001", "sofa_002"]
 }
 ```
 
@@ -374,7 +375,8 @@ Phase 1 从最终锚点、支撑关系、当前相机和 `before` 可见对象�
 - `relations` 选择具有充分几何 margin 的一到两个空间关系；
 - `frame = world` 表示世界关系；
 - `frame = camera` 表示当前视角下的左右关系；
-- `mentioned_reference_ids` 来自 `before` 中存在且可识别的对象；
+- `mentioned_reference_ids` 来自支撑引用和 `before` 中具有至少 64 个 first-hit 像素的对象；
+- `visible_reference_ids` 记录通过实例可见性门控的对象；
 - `forbidden_reference_ids` 记录后续轨迹对象；
 - `confidence` 记录关系判定稳定性。
 
@@ -857,7 +859,7 @@ complete
 
 ### 18.4 可见性
 
-first-hit 距离验证热力图有效区域与当前支撑平面的可见部分一致。
+first-hit 距离验证热力图有效区域与当前支撑平面的可见部分一致。实例 first-hit 分割验证每个辅助关系引用具有至少 64 个无遮挡像素，并在 metadata 中记录 `relation_reference_visible_pixels` 与 `relation_references_visible`。
 
 ### 18.5 Split
 
@@ -876,7 +878,7 @@ train/val/test 的 `scene_name` 集合保持两两独立。
 
 ## 19. 生产规模与1K标定
 
-RTX 4090、每个位姿一个相机扰动、Qwen API 并发 8 的生产预算：
+RTX 4090、每个位姿两个相机扰动、Qwen API 并发 8 的生产预算：
 
 - 流水线运行时间：约 2–4 天；
 - 本地存储：约 20–50 GB；
