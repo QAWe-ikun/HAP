@@ -8,6 +8,7 @@ import math
 import os
 import random
 import warnings
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -132,6 +133,20 @@ class HeatmapDataGenerator:
         )
         camera_cfg = generation.get("camera", {})
         self.camera_variants = max(1, int(camera_cfg.get("variants_per_pose", 1)))
+        self.min_view_angle_degrees = float(
+            camera_cfg.get("min_view_angle_degrees", 60.0)
+        )
+        self.camera_failure_budget_multiplier = max(
+            1.0, float(camera_cfg.get("failure_budget_multiplier", 2.0))
+        )
+        self.max_camera_failures_per_pose = max(
+            1,
+            int(math.ceil(
+                self.camera_variants * self.camera_failure_budget_multiplier
+            )),
+        )
+        if not 0.0 <= self.min_view_angle_degrees <= 180.0:
+            raise ValueError("min_view_angle_degrees must be in [0, 180]")
         self.renderer = PerspectiveRenderer(
             image_size=self.scene_image_size,
             vertical_fov_degrees=camera_cfg.get("vertical_fov_degrees", 55.0),
@@ -141,8 +156,9 @@ class HeatmapDataGenerator:
             zoom_jitter=tuple(camera_cfg.get("zoom_jitter", [0.9, 1.1])),
             room_height=support_cfg.get("room_height", 2.8),
             room_bbox_coverage_ratio=camera_cfg.get("room_bbox_coverage_ratio", 1.15),
-            focus_jitter_ratio=camera_cfg.get("focus_jitter_ratio", 0.18),
+            focus_jitter_ratio=camera_cfg.get("focus_jitter_ratio", 0.05),
             room_diagonal_margin_ratio=camera_cfg.get("room_diagonal_margin_ratio", 0.02),
+            framing_mode=camera_cfg.get("position_mode", "candidate_focus_large_orbit"),
         )
         self.object_renderer = PerspectiveRenderer(image_size=self.object_image_size)
         heatmap_cfg = generation.get("heatmap", {})
@@ -175,6 +191,9 @@ class HeatmapDataGenerator:
                 "occlusion_retry": 0,
                 "out_of_frame_retry": 0,
                 "reference_visibility_retry": 0,
+                "camera_angle_retry": 0,
+                "camera_framing_retry": 0,
+                "camera_candidate_exhausted": 0,
                 "text_pending": len(self.sample_saver.completed_ids[split]),
             }
             for split in SPLITS
@@ -206,6 +225,22 @@ class HeatmapDataGenerator:
     def _stable_seed(*parts) -> int:
         digest = hashlib.sha256(":".join(map(str, parts)).encode("utf-8")).digest()
         return int.from_bytes(digest[:8], "little")
+
+    @staticmethod
+    def _view_angle_degrees(
+        first_position: Sequence[float],
+        second_position: Sequence[float],
+        focus: Sequence[float],
+    ) -> float:
+        focus = np.asarray(focus, dtype=np.float64)
+        first = np.asarray(first_position, dtype=np.float64) - focus
+        second = np.asarray(second_position, dtype=np.float64) - focus
+        first_norm = np.linalg.norm(first)
+        second_norm = np.linalg.norm(second)
+        if first_norm <= 1e-9 or second_norm <= 1e-9:
+            return 0.0
+        cosine = float(np.clip((first @ second) / (first_norm * second_norm), -1.0, 1.0))
+        return float(np.degrees(np.arccos(cosine)))
 
     @staticmethod
     def _remove_objects_from_scene(scene: trimesh.Scene, objects: Iterable) -> trimesh.Scene:
@@ -368,7 +403,13 @@ class HeatmapDataGenerator:
             "camera": {
                 "projection": "perspective",
                 "variants_per_pose": self.camera_variants,
-                "position_mode": "room_diagonal_crop",
+                "position_mode": self.renderer.framing_mode,
+                "focus_target": "candidate_bounds_center",
+                "min_view_angle_degrees": self.min_view_angle_degrees,
+                "sampling_policy": "stream_until_variants_or_failure_limit",
+                "failure_budget_multiplier": self.camera_failure_budget_multiplier,
+                "max_failed_view_samples_per_pose": self.max_camera_failures_per_pose,
+                "dataset_top_up_to_split_target": True,
                 "room_bbox_coverage_ratio": self.renderer.room_bbox_coverage_ratio,
                 "focus_jitter_ratio": self.renderer.focus_jitter_ratio,
                 "room_diagonal_margin_ratio": self.renderer.room_diagonal_margin_ratio,
@@ -517,6 +558,15 @@ class HeatmapDataGenerator:
                 "visibility_method": "depth_first_hit",
                 "heatmap_nonempty": bool(heatmap.heatmap.max() > 0),
                 "heatmap_peak_error_px": float(np.hypot(peak_col - peak_u, peak_row - peak_v)),
+                "camera_focus_mode": "candidate_bounds_center",
+                "camera_view_angle_valid": bool(
+                    heatmap.visible
+                    and (
+                        camera.view_angle_from_previous_deg == 0.0
+                        or camera.view_angle_from_previous_deg
+                        >= camera.minimum_view_angle_deg
+                    )
+                ),
                 "relation_reference_visibility": "instance_first_hit",
                 "min_relation_reference_visible_pixels": self.min_reference_visible_pixels,
                 "relation_reference_visible_pixels": {
@@ -641,123 +691,161 @@ class HeatmapDataGenerator:
                 support=support,
                 validity_fn=validity_fn,
             )
-            camera_contexts = []
-            camera_focus = np.mean(
-                np.asarray([candidate.anchor_world_xyz for candidate in candidates], dtype=np.float64),
-                axis=0,
-            )
-            for camera_index in range(self.camera_variants):
-                camera_id = f"cam_{camera_index:03d}"
-                camera_rng = np.random.default_rng(
-                    self._stable_seed(self.seed, scene_name, target.geom_name, camera_id, "camera")
-                )
-                camera = self.renderer.sample_camera(
-                    bounds_bottom,
-                    camera_rng,
-                    camera_id,
-                    focus_world_xyz=camera_focus,
-                )
-                before_rgb, before_depth, visible_pixel_counts = (
-                    self.renderer.render_with_visibility(before_scene, camera)
-                )
-                if before_rgb is None or before_depth is None:
-                    self.phase1_counters[split]["render_retry"] += 1
-                    continue
-                if (
-                    support.support_object_id
-                    and visible_pixel_counts.get(support.support_object_id, 0)
-                    < self.min_reference_visible_pixels
-                ):
-                    self.phase1_counters[split]["reference_visibility_retry"] += 1
-                    continue
-                visible_reference_objects = [
-                    obj
-                    for obj in present_objects
-                    if visible_pixel_counts.get(obj.geom_name, 0)
-                    >= self.min_reference_visible_pixels
-                ]
-                projection_context = self.heatmap_generator.prepare_projection(
-                    support=support,
-                    camera=camera,
-                    before_depth=before_depth,
-                    validity_grid=validity_grid,
-                )
-                camera_contexts.append((
-                    camera_id,
-                    camera,
-                    before_rgb,
-                    projection_context,
-                    visible_reference_objects,
-                    visible_pixel_counts,
-                ))
-            if not camera_contexts:
-                continue
-
             for candidate in candidates:
+                if len(self.sample_saver.completed_ids[split]) >= self.geometry_target_samples[split]:
+                    break
                 after_scene = self._scene_with_candidate(
                     before_scene, target, candidate.object_origin_world_xyz
                 )
-                for (
-                    camera_id,
-                    camera,
-                    before_rgb,
-                    projection_context,
-                    visible_reference_objects,
-                    visible_pixel_counts,
-                ) in camera_contexts:
+                candidate_mesh = after_scene.geometry.get(target.geom_name)
+                if candidate_mesh is None:
+                    continue
+                camera_focus = np.asarray(
+                    candidate_mesh.bounding_box.centroid,
+                    dtype=np.float64,
+                )
+                accepted_cameras = []
+                camera_sample_index = 0
+                failed_view_attempts = 0
+                for camera_index in range(self.camera_variants):
                     if len(self.sample_saver.completed_ids[split]) >= self.geometry_target_samples[split]:
                         break
+                    camera_id = f"cam_{camera_index:03d}"
                     sample_id = (
                         f"{scene_name}_obj_{target.instance_id:04d}_"
                         f"{candidate.augmentation_id}_{camera_id}"
                     )
-                    if self.sample_saver.has_pending_sample(split, sample_id):
-                        continue
-                    after_rgb, _ = self.renderer.render(after_scene, camera)
-                    if after_rgb is None:
-                        self.phase1_counters[split]["render_retry"] += 1
-                        continue
+                    view_accepted = False
+                    remaining_failure_budget = (
+                        self.max_camera_failures_per_pose - failed_view_attempts
+                    )
+                    for _ in range(remaining_failure_budget):
+                        camera_attempt = camera_sample_index
+                        camera_sample_index += 1
+                        camera_rng = np.random.default_rng(self._stable_seed(
+                            self.seed,
+                            scene_name,
+                            target.geom_name,
+                            candidate.augmentation_id,
+                            camera_id,
+                            camera_attempt,
+                            "camera",
+                        ))
+                        camera = self.renderer.sample_camera(
+                            bounds_bottom,
+                            camera_rng,
+                            camera_id,
+                            focus_world_xyz=camera_focus,
+                        )
+                        if not camera.room_aabb_diagonal_outside:
+                            self.phase1_counters[split]["camera_framing_retry"] += 1
+                            failed_view_attempts += 1
+                            continue
 
-                    projected = self.heatmap_generator.generate(
-                        support=support,
-                        anchor_world_xyz=candidate.anchor_world_xyz,
-                        camera=camera,
-                        projection_context=projection_context,
-                    )
-                    if not projected.visible or projected.heatmap.max() <= 0:
-                        if not projected.anchor_in_frame:
-                            self.phase1_counters[split]["out_of_frame_retry"] += 1
-                        elif not projected.anchor_unoccluded:
-                            self.phase1_counters[split]["occlusion_retry"] += 1
-                        self.phase1_counters[split]["heatmap_retry"] += 1
-                        continue
-                    instruction_spec = self.relation_structurer.build(
-                        target=target,
-                        final_anchor_world_xyz=candidate.anchor_world_xyz,
-                        support=support,
-                        visible_objects=visible_reference_objects,
-                        forbidden_object_ids=future_ids,
-                        camera=camera,
-                    )
-                    metadata = self._metadata(
-                        scene_name, split, target, support, original_anchor,
-                        candidate, camera, projected, trajectory,
-                        instruction_spec, json_path, scene_ref, scene_sha256,
-                        before_object_ids, visible_pixel_counts,
-                    )
-                    if self.sample_saver.save_pending_sample(
-                        split=split,
-                        scene_name=scene_name,
-                        sample_id=sample_id,
-                        before_image=before_rgb,
-                        after_image=after_rgb,
-                        object_image=object_image,
-                        heatmap=projected.heatmap,
-                        valid_mask=projected.valid_mask,
-                        metadata=metadata,
-                    ):
-                        generated += 1
-                        self.phase1_counters[split]["text_pending"] += 1
+                        previous_angles = [
+                            self._view_angle_degrees(
+                                previous.position,
+                                camera.position,
+                                camera_focus,
+                            )
+                            for previous in accepted_cameras
+                        ]
+                        view_angle = min(previous_angles) if previous_angles else 0.0
+                        if previous_angles and view_angle < self.min_view_angle_degrees:
+                            self.phase1_counters[split]["camera_angle_retry"] += 1
+                            failed_view_attempts += 1
+                            continue
+                        camera = replace(
+                            camera,
+                            view_angle_from_previous_deg=view_angle,
+                            minimum_view_angle_deg=self.min_view_angle_degrees,
+                            sampling_attempt_index=camera_attempt,
+                        )
+
+                        before_rgb, before_depth, visible_pixel_counts = (
+                            self.renderer.render_with_visibility(before_scene, camera)
+                        )
+                        if before_rgb is None or before_depth is None:
+                            self.phase1_counters[split]["render_retry"] += 1
+                            failed_view_attempts += 1
+                            continue
+                        if (
+                            support.support_object_id
+                            and visible_pixel_counts.get(support.support_object_id, 0)
+                            < self.min_reference_visible_pixels
+                        ):
+                            self.phase1_counters[split]["reference_visibility_retry"] += 1
+                            failed_view_attempts += 1
+                            continue
+                        visible_reference_objects = [
+                            obj
+                            for obj in present_objects
+                            if visible_pixel_counts.get(obj.geom_name, 0)
+                            >= self.min_reference_visible_pixels
+                        ]
+                        projection_context = self.heatmap_generator.prepare_projection(
+                            support=support,
+                            camera=camera,
+                            before_depth=before_depth,
+                            validity_grid=validity_grid,
+                        )
+                        projected = self.heatmap_generator.generate(
+                            support=support,
+                            anchor_world_xyz=candidate.anchor_world_xyz,
+                            camera=camera,
+                            projection_context=projection_context,
+                        )
+                        if not projected.visible or projected.heatmap.max() <= 0:
+                            if not projected.anchor_in_frame:
+                                self.phase1_counters[split]["out_of_frame_retry"] += 1
+                            elif not projected.anchor_unoccluded:
+                                self.phase1_counters[split]["occlusion_retry"] += 1
+                            self.phase1_counters[split]["heatmap_retry"] += 1
+                            failed_view_attempts += 1
+                            continue
+
+                        if self.sample_saver.has_pending_sample(split, sample_id):
+                            accepted_cameras.append(camera)
+                            view_accepted = True
+                            break
+                        after_rgb, _ = self.renderer.render(after_scene, camera)
+                        if after_rgb is None:
+                            self.phase1_counters[split]["render_retry"] += 1
+                            failed_view_attempts += 1
+                            continue
+                        instruction_spec = self.relation_structurer.build(
+                            target=target,
+                            final_anchor_world_xyz=candidate.anchor_world_xyz,
+                            support=support,
+                            visible_objects=visible_reference_objects,
+                            forbidden_object_ids=future_ids,
+                            camera=camera,
+                        )
+                        metadata = self._metadata(
+                            scene_name, split, target, support, original_anchor,
+                            candidate, camera, projected, trajectory,
+                            instruction_spec, json_path, scene_ref, scene_sha256,
+                            before_object_ids, visible_pixel_counts,
+                        )
+                        if self.sample_saver.save_pending_sample(
+                            split=split,
+                            scene_name=scene_name,
+                            sample_id=sample_id,
+                            before_image=before_rgb,
+                            after_image=after_rgb,
+                            object_image=object_image,
+                            heatmap=projected.heatmap,
+                            valid_mask=projected.valid_mask,
+                            metadata=metadata,
+                        ):
+                            generated += 1
+                            self.phase1_counters[split]["text_pending"] += 1
+                        accepted_cameras.append(camera)
+                        view_accepted = True
+                        break
+                    if not view_accepted:
+                        self.phase1_counters[split]["camera_candidate_exhausted"] += 1
+                        break
         return generated
 
     def run_phase1(self):

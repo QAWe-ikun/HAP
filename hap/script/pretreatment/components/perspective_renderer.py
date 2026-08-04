@@ -57,7 +57,11 @@ class CameraSpec:
     orbit_azimuth_deg: float = 45.0
     framing_mode: str = "calibrated"
     focus_world_xyz: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    requested_focus_world_xyz: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     focus_offset_world_xyz: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    view_angle_from_previous_deg: float = 0.0
+    minimum_view_angle_deg: float = 0.0
+    sampling_attempt_index: int = 0
     camera_distance_m: float = 0.0
     room_bbox_coverage_ratio: float = 0.0
     room_bbox_uv: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
@@ -127,7 +131,11 @@ class CameraSpec:
             "framing": {
                 "mode": self.framing_mode,
                 "focus_world_xyz": list(self.focus_world_xyz),
+                "requested_focus_world_xyz": list(self.requested_focus_world_xyz),
                 "focus_offset_world_xyz": list(self.focus_offset_world_xyz),
+                "view_angle_from_previous_deg": self.view_angle_from_previous_deg,
+                "minimum_view_angle_deg": self.minimum_view_angle_deg,
+                "sampling_attempt_index": self.sampling_attempt_index,
                 "camera_distance_m": self.camera_distance_m,
                 "room_bbox_coverage_ratio": self.room_bbox_coverage_ratio,
                 "room_bbox_uv": list(self.room_bbox_uv),
@@ -157,6 +165,7 @@ class PerspectiveRenderer:
         room_bbox_coverage_ratio: float = 1.15,
         focus_jitter_ratio: float = 0.18,
         room_diagonal_margin_ratio: float = 0.02,
+        framing_mode: str = "room_diagonal_crop",
     ):
         self.image_size = int(image_size)
         self.vertical_fov_degrees = float(vertical_fov_degrees)
@@ -168,6 +177,7 @@ class PerspectiveRenderer:
         self.room_bbox_coverage_ratio = float(room_bbox_coverage_ratio)
         self.focus_jitter_ratio = float(focus_jitter_ratio)
         self.room_diagonal_margin_ratio = float(room_diagonal_margin_ratio)
+        self.framing_mode = str(framing_mode)
         if self.room_bbox_coverage_ratio <= 1.0:
             raise ValueError("room_bbox_coverage_ratio must exceed 1.0")
         if not 0.0 <= self.focus_jitter_ratio <= 0.5:
@@ -267,8 +277,9 @@ class PerspectiveRenderer:
                 roll_delta_deg=roll,
                 zoom_factor=zoom,
                 orbit_azimuth_deg=orbit_azimuth,
-                framing_mode="room_diagonal_crop",
+                framing_mode=self.framing_mode,
                 focus_world_xyz=tuple(map(float, focus)),
+                requested_focus_world_xyz=tuple(map(float, focus - focus_offset)),
                 focus_offset_world_xyz=tuple(map(float, focus_offset)),
                 camera_distance_m=float(distance),
             )
@@ -341,8 +352,7 @@ class PerspectiveRenderer:
         center = room_center.copy()
         if focus_world_xyz is not None:
             requested_focus = np.asarray(focus_world_xyz, dtype=np.float64)
-            center[[0, 2]] = requested_focus[[0, 2]]
-            center[1] = 0.5 * requested_focus[1] + 0.5 * room_center[1]
+            center = requested_focus.copy()
 
         base_focus = center.copy()
         focus_offset = np.array([

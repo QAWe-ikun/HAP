@@ -60,6 +60,13 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
                 "split_ratio": {"train": 1.0, "val": 0.0, "test": 0.0},
                 "trajectory": {"min_removed_objects": 2, "order": "support_dag_footprint_desc"},
                 "augmentation": {"translations_per_object": 0},
+                "camera": {
+                    "variants_per_pose": 2,
+                    "position_mode": "candidate_focus_large_orbit",
+                    "min_view_angle_degrees": 60.0,
+                    "failure_budget_multiplier": 2.0,
+                    "focus_jitter_ratio": 0.02,
+                },
                 "heatmap": {
                     "radius_m": 1.0,
                     "truncate_sigma": 3.0,
@@ -71,14 +78,23 @@ def test_phase1_writes_v2_pending_record_and_camera_aligned_assets():
             },
         }
         phase1_generator = HeatmapDataGenerator(config)
+        assert phase1_generator.max_camera_failures_per_pose == 4
         counts = phase1_generator.run_phase1()
         assert counts["train"] > 0
+        manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["camera"]["sampling_policy"] == "stream_until_variants_or_failure_limit"
+        assert manifest["camera"]["failure_budget_multiplier"] == 2.0
+        assert manifest["camera"]["max_failed_view_samples_per_pose"] == 4
+        assert manifest["camera"]["dataset_top_up_to_split_target"] is True
         pending_path = output_dir / "train" / "metadata.pending.jsonl"
         records = [json.loads(line) for line in pending_path.read_text(encoding="utf-8").splitlines()]
         record = records[0]
         assert record["schema_version"] == "2.1"
         assert record["generation_status"] == "text_pending"
         assert record["camera"]["projection"] == "perspective"
+        assert record["camera"]["framing"]["mode"] == "candidate_focus_large_orbit"
+        assert record["validation"]["camera_focus_mode"] == "candidate_bounds_center"
+        assert record["validation"]["camera_view_angle_valid"] is True
         assert record["heatmap"]["source_space"] == "3d_support_plane"
         assert record["heatmap"]["resolution_hw"] == [128, 128]
         assert record["heatmap"]["diameter_m"] == 2.0

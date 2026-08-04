@@ -83,6 +83,26 @@ def test_random_leaf_removal_keeps_support_dag_closed_and_reconstructs_parent_fi
                 assert selected_ids.index(parent) < selected_ids.index(child)
 
 
+def test_camera_view_angle_is_measured_around_candidate_focus():
+    focus = np.array([1.0, 0.5, 1.0])
+    assert np.isclose(
+        HeatmapDataGenerator._view_angle_degrees(
+            focus + np.array([2.0, 0.0, 0.0]),
+            focus + np.array([0.0, 0.0, 2.0]),
+            focus,
+        ),
+        90.0,
+    )
+    assert np.isclose(
+        HeatmapDataGenerator._view_angle_degrees(
+            focus + np.array([2.0, 0.0, 0.0]),
+            focus + np.array([-2.0, 0.0, 0.0]),
+            focus,
+        ),
+        180.0,
+    )
+
+
 def test_api_structured_contract_restricts_references_and_covers_relations():
     spec = {
         "support": {"relation": "on", "reference_id": "room_floor"},

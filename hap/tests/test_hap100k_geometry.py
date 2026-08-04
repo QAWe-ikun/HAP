@@ -195,6 +195,7 @@ def test_room_diagonal_crop_does_not_force_target_to_image_center():
     assert depth[0] > 0
     assert np.linalg.norm(uv[0] - np.array([camera.cx, camera.cy])) > 5.0
     assert np.linalg.norm(np.asarray(camera.focus_offset_world_xyz)[[0, 2]]) > 0
+    assert np.allclose(camera.requested_focus_world_xyz, target)
     assert camera.room_aabb_diagonal_outside
 
 

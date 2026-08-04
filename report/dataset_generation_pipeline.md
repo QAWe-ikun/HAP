@@ -36,7 +36,7 @@ Phase 1：几何与结构化监督生成
   -> 逐步场景补全轨迹
   -> 原始位姿与平移增强候选
   -> 支撑边界、房间边界与 SAT 验证
-  -> 基础透视相机与轻微相机增强
+  -> 候选位姿级 F-focus 大视角轨道增强
   -> before / after / object RGB
   -> 3D 支撑平面高斯与合法区域
   -> 相机对齐 GT 热力图
@@ -245,7 +245,7 @@ movement_rule_valid = true
 
 ## 9. 相机与图像生成
 
-每个目标建立两组确定性的增强透视相机。目标全部几何候选锚点的均值形成构图参考点，再加入最大 `0.18` 倍房间跨度的稳定随机水平偏移，因此目标位置不会被固定在画面中心。垂直观察中心由锚点高度与房间中心高度融合。观察方向从四个房间角中按稳定随机种子选择，再施加轻微轨道旋转。相机二分求解满足条件的最远距离：房间三维 AABB 覆盖率至少为 `1.15`，并且地面 AABB 的 `(xmin,zmin)-(xmax,zmax)` 或 `(xmax,zmin)-(xmin,zmax)` 至少一对顶点投影后同时超出屏幕边界 `0.02` 倍图像尺寸。焦距缩放后重新求解距离。
+每个候选位姿独立建立最多两组 F-focus 增强透视相机。放置后目标网格的包围盒中心形成构图参考点，再加入最大 `0.05` 倍房间跨度的稳定随机水平偏移。相机从不同轨道位置逐个采样，第二个有效相机与全部已接受相机相对于目标中心的三维观察方向夹角至少为 `60°`。达到有效视角需求量后立即停止；单个候选位姿的安全失败阈值由 `ceil(variants_per_pose × failure_budget_multiplier)` 计算，当前为 `2 × 2 = 4`。达到阈值后处理下一个候选，并由 split 目标计数持续补采。相机二分求解满足条件的最远距离：房间三维 AABB 覆盖率至少为 `1.15`，并且地面 AABB 的 `(xmin,zmin)-(xmax,zmax)` 或 `(xmax,zmin)-(xmin,zmax)` 至少一对顶点投影后同时超出屏幕边界 `0.02` 倍图像尺寸。焦距缩放后重新求解距离。
 
 推荐配置：
 
@@ -254,9 +254,11 @@ camera:
   projection: perspective
   image_size: 512
   variants_per_pose: 2
-  position_mode: room_diagonal_crop
+  position_mode: candidate_focus_large_orbit
+  min_view_angle_degrees: 60.0
+  failure_budget_multiplier: 2.0
   room_bbox_coverage_ratio: 1.15
-  focus_jitter_ratio: 0.18
+  focus_jitter_ratio: 0.05
   room_diagonal_margin_ratio: 0.02
   rotation_jitter:
     yaw_deg: [-8.0, 8.0]
@@ -274,7 +276,7 @@ fy_aug = zoom_factor * fy_base
 cx = cy = 255.5
 ```
 
-同一目标的原始位姿和平移候选共享每组相机参数、`before RGB`、`before depth` 与实例 first-hit 分割；每个候选独立渲染 `after RGB` 并投影 GT。同一条样本的 `before`、`after` 和 GT 使用相同的相机内外参。相机采样器选择锚点在画面内、支撑区域可见且参照物清晰的扰动参数。
+每个候选位姿独立渲染对应视角的 `before RGB`、`before depth`、实例 first-hit 分割和 `after RGB`，并投影 GT。同一条样本的 `before`、`after` 和 GT 使用相同的相机内外参。每次视角采样执行房间 AABB 构图、锚点在画面内、支撑面 depth first-hit、目标锚点无遮挡、支撑实例可见和关系参考实例可见检查；通过后才形成样本。metadata 记录请求聚焦点、实际聚焦点、相对上一有效视角的夹角、最小夹角和采样尝试编号。
 
 正式样本保存：
 
@@ -531,9 +533,16 @@ heatmap_data/
   },
   "camera": {
     "projection": "perspective",
-    "position_mode": "room_diagonal_crop",
+    "variants_per_pose": 2,
+    "position_mode": "candidate_focus_large_orbit",
+    "focus_target": "candidate_bounds_center",
+    "min_view_angle_degrees": 60.0,
+    "sampling_policy": "stream_until_variants_or_failure_limit",
+    "failure_budget_multiplier": 2.0,
+    "max_failed_view_samples_per_pose": 4,
+    "dataset_top_up_to_split_target": true,
     "room_bbox_coverage_ratio": 1.15,
-    "focus_jitter_ratio": 0.18,
+    "focus_jitter_ratio": 0.05,
     "room_diagonal_margin_ratio": 0.02,
     "room_floor_aabb_diagonal_outside_required": true,
     "yaw_jitter_deg": [-8.0, 8.0],
@@ -699,9 +708,13 @@ heatmap_data/
       "zoom_factor": 1.05
     },
     "framing": {
-      "mode": "room_diagonal_crop",
+      "mode": "candidate_focus_large_orbit",
       "focus_world_xyz": [2.0, 1.4, 2.0],
-      "focus_offset_world_xyz": [0.42, 0.0, -0.31],
+      "requested_focus_world_xyz": [2.0, 1.4, 2.0],
+      "focus_offset_world_xyz": [0.04, 0.0, -0.03],
+      "view_angle_from_previous_deg": 72.4,
+      "minimum_view_angle_deg": 60.0,
+      "sampling_attempt_index": 1,
       "camera_distance_m": 4.1,
       "room_bbox_coverage_ratio": 1.15,
       "room_bbox_uv": [-18.2, -6.4, 534.8, 497.1],
@@ -878,7 +891,7 @@ train/val/test 的 `scene_name` 集合保持两两独立。
 
 ## 19. 生产规模与1K标定
 
-RTX 4090、每个位姿两个相机扰动、Qwen API 并发 8 的生产预算：
+RTX 4090、每个候选位姿最多两个大轨道视角、Qwen API 并发 8 的生产预算：
 
 - 流水线运行时间：约 2–4 天；
 - 本地存储：约 20–50 GB；

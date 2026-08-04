@@ -46,9 +46,11 @@ generation:
   camera:
     projection: "perspective"
     variants_per_pose: 2
-    position_mode: "room_diagonal_crop"
+    position_mode: "candidate_focus_large_orbit"
+    min_view_angle_degrees: 60.0
+    failure_budget_multiplier: 2.0
     room_bbox_coverage_ratio: 1.15
-    focus_jitter_ratio: 0.18
+    focus_jitter_ratio: 0.05
     room_diagonal_margin_ratio: 0.02
     vertical_fov_degrees: 55.0
     yaw_jitter_degrees: [-8.0, 8.0]
