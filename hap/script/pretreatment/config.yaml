@@ -30,6 +30,7 @@ generation:
   support:
     room_height: 2.8
     contact_tolerance: 0.08
+    ceiling_contact_tolerance: 0.08
     wall_distance: 0.25
 
   geometry:

@@ -82,7 +82,7 @@ Matrix storage: row-major
 - 家具 mesh、位置、旋转和尺度；
 - 实例 ID、资产 ID、类别和外观描述；
 - 物体支撑关系；
-- 地板、桌面、柜面、床面、墙面和天花板支撑区域。
+- 地板、桌面、柜面、床面和天花板支撑区域。
 
 ## 4. 房间级数据划分
 
@@ -140,8 +140,24 @@ S4：加入落地灯
 | --- | --- | --- |
 | 沙发、桌子、落地灯 | `floor` | 地板 |
 | 书、杯子、摆件 | `object_surface` | 桌面、柜面或床面 |
-| 壁画、墙饰 | `wall` | 墙面 |
 | 吸顶灯、吊灯 | `ceiling` | 天花板 |
+
+支撑类型按以下顺序判定：
+
+1. 目标底部位于地面接触容差内时判定为 `floor`；
+2. 目标顶部位于天花板接触容差内时判定为 `ceiling`；
+3. 其余目标原点高于地面时判定为 `object_surface`，并在目标 footprint 下方选择顶部最高的承载物体；
+
+天花板高度与接触误差定义为：
+
+```text
+ceiling_y = floor_y + room_height
+object_top_y = object_aabb_center_y + object_upper_height
+ceiling_error = abs(object_top_y - ceiling_y)
+ceiling = ceiling_error <= ceiling_contact_tolerance
+```
+
+当前 `ceiling_contact_tolerance = 0.08 m`。
 
 通用 3D 支撑平面：
 
@@ -161,7 +177,6 @@ X(s,t) = P0 + s*e1 + t*e2
 | --- | --- |
 | 地板 | 目标底部支撑中心 |
 | 物体表面 | 目标底部接触中心 |
-| 墙面 | 目标背面安装中心 |
 | 天花板 | 目标与天花板的连接点 |
 
 物体原点由锚点和固定偏移恢复：
@@ -215,7 +230,6 @@ P_new = P_original + delta * wall_tangent
 
 - 地板目标沿地板局部 `e1/e2` 平移；
 - 桌面目标沿桌面局部 `e1/e2` 平移并保持接触高度；
-- 墙面目标沿墙面切线平移并保持安装偏移；
 - 天花板目标沿天花板局部 `e1/e2` 平移并保持悬挂偏移。
 
 ## 8. SAT 保守几何验证
@@ -239,7 +253,7 @@ movement_rule_valid = true
 3. 目标与障碍物的法向/高度范围发生交叠时执行切平面 SAT；
 4. 目标与场景物体保持 `collision_free`；
 5. 锚点与支撑面保持接触；
-6. 靠墙目标保持在原墙移动带中。
+6. 地板上贴墙目标保持在原墙移动带中。
 
 几何验证结果写入 `geometry` metadata。Isaac Sim 用于抽样审计和下游物理实验。
 
@@ -250,6 +264,12 @@ movement_rule_valid = true
 推荐配置：
 
 ```yaml
+support:
+  room_height: 2.8
+  contact_tolerance: 0.08
+  ceiling_contact_tolerance: 0.08
+  wall_distance: 0.25
+
 camera:
   projection: perspective
   image_size: 512
@@ -553,9 +573,16 @@ heatmap_data/
   "augmentation": {
     "object_rotation": "fixed",
     "object_translation": true,
-    "wall_objects": "translate_along_original_wall",
-    "non_wall_objects": "sample_full_valid_support_region",
+    "floor_objects_adjacent_to_wall": "translate_along_original_wall",
     "collision_check": "conservative_sat"
+  },
+  "support": {
+    "enabled_types": ["floor", "object_surface", "ceiling"],
+    "classification_order": ["floor", "ceiling", "object_surface"],
+    "ceiling_height_definition": "floor_y_plus_room_height",
+    "ceiling_contact_definition": "aabb_center_y_plus_upper_height",
+    "ceiling_contact_tolerance_m": 0.08,
+    "object_surface_definition": "target_above_floor_with_highest_support_below_footprint"
   },
   "visibility": {
     "method": "exact_mesh_first_hit"

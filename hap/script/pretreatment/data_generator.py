@@ -117,6 +117,9 @@ class HeatmapDataGenerator:
             room_height=support_cfg.get("room_height", 2.8),
             contact_tolerance=support_cfg.get("contact_tolerance", 0.08),
             wall_distance=support_cfg.get("wall_distance", 0.25),
+            ceiling_contact_tolerance=support_cfg.get(
+                "ceiling_contact_tolerance", 0.08
+            ),
         )
         geometry_cfg = generation.get("geometry", {})
         self.validator = ConservativeSATValidator(
@@ -420,8 +423,16 @@ class HeatmapDataGenerator:
                 "object_translation": True,
                 "translations_per_object": self.augmenter.translations_per_object,
                 "max_translation_attempts": self.augmenter.max_attempts,
-                "wall_objects": "translate_along_original_wall",
+                "floor_objects_adjacent_to_wall": "translate_along_original_wall",
                 "collision_check": "conservative_sat",
+            },
+            "support": {
+                "enabled_types": ["floor", "object_surface", "ceiling"],
+                "classification_order": ["floor", "ceiling", "object_surface"],
+                "ceiling_height_definition": "floor_y_plus_room_height",
+                "ceiling_contact_definition": "aabb_center_y_plus_upper_height",
+                "ceiling_contact_tolerance_m": self.support_resolver.ceiling_contact_tolerance,
+                "object_surface_definition": "target_above_floor_with_highest_support_below_footprint",
             },
             "scene_filter": {
                 "min_scene_objects": self.min_scene_objects,

@@ -136,20 +136,31 @@ class PlacementAnchor:
 
 
 class SupportResolver:
-    """Infer floor, object-surface, wall, and ceiling supports."""
-
-    WALL_KEYWORDS = ("wall", "picture", "painting", "frame", "mirror", "挂", "壁", "墙")
-    CEILING_KEYWORDS = ("ceiling", "pendant", "chandelier", "吊灯", "吸顶")
+    """Infer floor, object-surface, and ceiling supports for production data."""
 
     def __init__(
         self,
         room_height: float = 2.8,
         contact_tolerance: float = 0.08,
         wall_distance: float = 0.25,
+        ceiling_contact_tolerance: float = 0.08,
     ):
         self.room_height = float(room_height)
         self.contact_tolerance = float(contact_tolerance)
         self.wall_distance = float(wall_distance)
+        self.ceiling_contact_tolerance = float(ceiling_contact_tolerance)
+        if self.ceiling_contact_tolerance < 0.0:
+            raise ValueError("ceiling_contact_tolerance must be non-negative")
+
+    @staticmethod
+    def ceiling_contact_geometry(target) -> Tuple[float, float, float]:
+        """Return AABB center y, center-to-top height, and object top y."""
+        vertices = transformed_vertices(target)
+        bottom_y = float(vertices[:, 1].min())
+        top_y = float(vertices[:, 1].max())
+        center_y = 0.5 * (bottom_y + top_y)
+        upper_height = top_y - center_y
+        return center_y, upper_height, center_y + upper_height
 
     @staticmethod
     def _room_polygon_xz(bounds_bottom: Sequence[Sequence[float]]) -> np.ndarray:
@@ -261,35 +272,32 @@ class SupportResolver:
     ) -> Tuple[SupportPlane, PlacementAnchor]:
         vertices = transformed_vertices(target)
         floor_y = float(np.median(np.asarray(bounds_bottom, dtype=np.float64)[:, 1]))
-        scene_top = max([float(transformed_vertices(obj)[:, 1].max()) for obj in objects] + [floor_y])
-        ceiling_y = max(floor_y + self.room_height, scene_top + 0.1)
-        desc = f"{getattr(target, 'desc', '')} {getattr(target, 'model_id', '')}".lower()
+        ceiling_y = floor_y + self.room_height
         origin_world = np.asarray(target.pos, dtype=np.float64)
+        bottom_y = float(vertices[:, 1].min())
+        _, _, target_top_y = self.ceiling_contact_geometry(target)
+        ceiling_contact_error = abs(target_top_y - ceiling_y)
 
-        if any(key in desc for key in self.CEILING_KEYWORDS):
+        if bool(target.is_on_floor) or bottom_y <= floor_y + self.contact_tolerance:
+            plane = self.floor_plane(bounds_bottom)
+        elif ceiling_contact_error <= self.ceiling_contact_tolerance:
             plane = self.ceiling_plane(bounds_bottom, ceiling_y)
         else:
-            wall_plane, wall_distance = self.closest_wall_plane(origin_world, bounds_bottom, ceiling_y)
-            if any(key in desc for key in self.WALL_KEYWORDS) or wall_distance <= self.wall_distance and not target.is_on_floor:
-                plane = wall_plane
-            else:
-                bottom_y = float(vertices[:, 1].min())
-                supporting = []
-                for obj in objects:
-                    if obj.geom_name == target.geom_name:
-                        continue
-                    support_vertices = transformed_vertices(obj)
-                    top_y = float(support_vertices[:, 1].max())
-                    if abs(bottom_y - top_y) > self.contact_tolerance:
-                        continue
-                    polygon = convex_polygon(support_vertices[:, [0, 2]])
-                    if point_in_polygon(origin_world[[0, 2]], polygon):
-                        supporting.append((abs(bottom_y - top_y), obj))
-                if supporting:
-                    supporting.sort(key=lambda item: item[0])
-                    plane = self.object_surface_plane(supporting[0][1])
-                else:
-                    plane = self.floor_plane(bounds_bottom)
+            supporting = []
+            for obj in objects:
+                if obj.geom_name == target.geom_name:
+                    continue
+                support_vertices = transformed_vertices(obj)
+                top_y = float(support_vertices[:, 1].max())
+                if top_y > bottom_y + self.contact_tolerance or top_y <= floor_y:
+                    continue
+                polygon = convex_polygon(support_vertices[:, [0, 2]])
+                if point_in_polygon(origin_world[[0, 2]], polygon):
+                    supporting.append((bottom_y - top_y, obj))
+            if not supporting:
+                raise ValueError("elevated target has no supporting object below its footprint")
+            supporting.sort(key=lambda item: item[0])
+            plane = self.object_surface_plane(supporting[0][1])
 
         projected = plane.project(origin_world)
         local = plane.world_to_local(projected)

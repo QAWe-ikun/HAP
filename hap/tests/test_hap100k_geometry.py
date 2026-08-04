@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import sys
 
 import numpy as np
+import pytest
 import trimesh
 from dataclasses import replace
 
@@ -47,23 +48,48 @@ def test_conservative_sat_rejects_collision_and_accepts_free_translation():
     assert not validator.validate(target, (2.0, 0.25, 2.0), support, room_polygon, [obstacle]).sat_collision_free
 
 
-def test_wall_translation_preserves_wall_height_and_rotation():
+def test_wall_mounted_target_is_excluded_without_object_support():
     target = _object("picture", (0.05, 1.4, 2.0), size=(0.1, 0.8, 0.8), description="wall picture", on_floor=False)
     resolver = SupportResolver(wall_distance=0.25)
-    support, anchor = resolver.resolve(target, [target], _room())
-    assert support.type == "wall"
-    augmenter = TranslationAugmenter(
-        ConservativeSATValidator(),
-        translations_per_object=1,
-        min_translation_m=0.2,
-        min_pair_distance_m=0.2,
+    with pytest.raises(ValueError, match="elevated target has no supporting object"):
+        resolver.resolve(target, [target], _room())
+
+
+def test_support_classification_orders_floor_then_ceiling_then_object_surface():
+    resolver = SupportResolver(
+        room_height=2.8,
+        contact_tolerance=0.08,
+        ceiling_contact_tolerance=0.03,
     )
-    candidates = augmenter.generate(
-        target, support, anchor, np.asarray(_room())[:, [0, 2]], [], np.random.default_rng(4)
+    floor_to_ceiling = _object(
+        "tall_cabinet", (2.0, 1.4, 2.0), size=(0.6, 2.8, 0.6),
+        description="cabinet", on_floor=True,
     )
-    assert candidates
-    assert all(abs(item.anchor_local_st[1] - anchor.local_st[1]) < 1e-8 for item in candidates)
-    assert all(item.augmentation_metadata("parent")["rotation_changed"] is False for item in candidates)
+    floor_support, _ = resolver.resolve(floor_to_ceiling, [floor_to_ceiling], _room())
+    assert floor_support.type == "floor"
+
+    table = _object(
+        "table", (2.0, 0.5, 2.0), size=(1.0, 1.0, 1.0),
+        description="table", on_floor=True,
+    )
+    ceiling_target = _object(
+        "lamp", (2.0, 2.6, 2.0), size=(0.4, 0.4, 0.4),
+        description="lamp", on_floor=False,
+    )
+    center_y, upper_height, top_y = resolver.ceiling_contact_geometry(ceiling_target)
+    assert center_y == pytest.approx(2.6)
+    assert upper_height == pytest.approx(0.2)
+    assert top_y == pytest.approx(2.8)
+    ceiling_support, _ = resolver.resolve(ceiling_target, [table, ceiling_target], _room())
+    assert ceiling_support.type == "ceiling"
+
+    elevated_target = _object(
+        "book", (2.0, 1.45, 2.0), size=(0.4, 0.5, 0.4),
+        description="book", on_floor=False,
+    )
+    object_support, _ = resolver.resolve(elevated_target, [table, elevated_target], _room())
+    assert object_support.type == "object_surface"
+    assert object_support.support_object_id == "table"
 
 
 def test_floor_object_touching_wall_translates_along_same_wall():

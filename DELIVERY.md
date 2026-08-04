@@ -3,7 +3,7 @@
 ## 1. 交付概览
 
 - 交付目录：`E:\project\HAP`
-- 交付日期：2026-07-17
+- 文档更新：2026-08-04
 - 项目形态：SAGE 与 HAP 的单 Git 仓库
 - 默认物体放置后端：HAP
 - 默认物理执行后端：HAP-Sim（Windows Isaac Sim 6.0.1）
@@ -33,6 +33,8 @@ E:\project\HAP
 |   |-- setup_wsl.sh      WSL 统一环境入口
 |   `-- start_hap_sim_windows.ps1
 |                         Windows HAP-Sim 统一进程入口
+|-- docs                  对比论文与项目方法文档
+|-- report                数据生成与复现报告
 |-- README.md             快速开始
 |-- DELIVERY.md           本交付文档
 `-- UPSTREAMS.md          两个来源工作树的分支与提交记录
@@ -55,12 +57,45 @@ E:\project\HAP
 ### HAP
 
 - 接收移除目标后的场景几何、目标网格和语言放置条件；
+- 通过 HAP-100K 两阶段流水线生成相机对齐的图像、几何 GT 和英文指令；
 - 通过 DINOv2 room encoder、SigLIP object/text encoder 和 two-way decoder
   输出稠密放置热力图；
 - 按热力图分数从高到低检查候选点；
 - 对候选像素求第一个可见表面交点；
 - 使用保守三角形 AABB + SAT 体素化和 bitset 占用检查释放可行性；
 - 输出 release pose 与物理 manifest。
+
+### HAP-100K 数据生成
+
+当前方案索引：`docs/HAP-100K_DATASET.md`；完整字段说明：
+`report/dataset_generation_pipeline.md`。
+
+Phase 1 使用确定性场景重建、固定旋转平移增强、SAT 碰撞检查和透视渲染生成监督：
+
+```text
+场景加载
+  -> 支撑 DAG 叶子剔除
+  -> 父物体优先重建
+  -> 原始/平移增强位姿
+  -> 候选中心 F-focus 大视角相机
+  -> before/depth/instance/after
+  -> 三维支撑平面米制高斯
+  -> collision + depth-first mask
+  -> instruction_spec
+  -> metadata.pending.jsonl
+```
+
+支撑类型按 `floor → ceiling → object_surface` 判定：
+
+- `floor`：目标底部位于地面接触容差内；
+- `ceiling`：AABB 中心高度加中心到顶部高度与天花板高度误差不超过 `0.08 m`；
+- `object_surface`：目标高于地面，并选择 footprint 下方最高的承载物体。
+
+每个候选位姿逐个采样 2 个有效透视视角，视角夹角至少为 `60°`。安全失败预算为有效视角需求量的两倍，当前为 4。每次采样执行房间构图、目标锚点入画、depth first-hit 无遮挡、支撑实例可见和关系参考实例可见检查。
+
+GT 在三维支撑平面以米定义，截断半径为 `1.0 m`、`sigma=1/3 m`，再投影到 `512×512` 图像。64×64 SAT 网格使用 cell 四角逻辑与形成保守碰撞 mask。
+
+Phase 2 调用 Qwen3.7-Max API，将 `instruction_spec` 转换为英文放置指令并校验实例引用与关系覆盖。最终规模为 train/val/test = 80K/10K/10K。
 
 ### HAP-Sim
 
@@ -82,9 +117,8 @@ E:\project\HAP
 代码通过 `HAP_MODEL_ROOT=/mnt/f/models/HAP` 直接访问这些目录，不使用
 Junction。新训练的默认输出根目录为 `/mnt/f/models/HAP/checkpoints`。
 
-原 SAGE 的 `.env` 已复制到 `E:\project\HAP\sage\.env`，并由根
-`.gitignore` 忽略。`sage/client/key.json` 同样被根仓库忽略，避免本地 API
-凭据进入 Git。
+Qwen API 配置从 `E:\project\SAGE\.env`（WSL：`/mnt/e/project/SAGE/.env`）
+读取。`sage/client/key.json` 由根仓库忽略，避免本地 API 凭据进入 Git。
 
 ## 5. 启动顺序
 
@@ -157,7 +191,39 @@ bash sage/client/scripts/generate_from_room_desc.sh "A small modern bedroom."
 生成脚本会自动激活 `simgen`、加载模型缓存路径、发现 Windows WSL Host
 地址，并使用 `hap` 物体放置后端。
 
+### 5.5 生成 HAP-100K
+
+Phase 1：
+
+```bash
+cd /mnt/e/project/HAP
+conda activate scenerevis
+
+python hap/script/pretreatment/generate_data.py \
+  --config hap/script/pretreatment/config.yaml \
+  --phase 1
+```
+
+Phase 2：
+
+```bash
+python hap/script/pretreatment/generate_data.py \
+  --config hap/script/pretreatment/config.yaml \
+  --phase 2 \
+  --vlm-batch-size 8
+```
+
+正式生成前可添加 `--max-scenes 1000` 完成 1K 标定。Phase 1 支持断点恢复，达到各 split 的 110% 几何池配额后停止；Phase 2 按 80K/10K/10K 截取通过文本契约的样本。
+
 ## 6. 输出位置
+
+HAP-100K 默认输出：
+
+```text
+F:\3D_Datasets\HAP-100K\
+```
+
+目录包含 `manifest.json`、场景快照、split 清单、`before/after/object` 图像、热力图、合法区域 mask、pending metadata 与最终 metadata。
 
 主要场景结果：
 
@@ -187,6 +253,9 @@ sage/server/results/<layout_id>/hap/<request_uuid>/.result_work/<object_id>/phys
 | Windows PowerShell 启动脚本语法 | 通过 |
 | HAP 几何、工具协议、物理后端测试 | 25 passed |
 | SAGE-HAP 适配器契约测试 | 3 passed |
+| HAP-100K 轨迹、几何、相机与数据 smoke tests | 19 passed |
+| HAP-100K 依赖轻量生成检查 | 10 passed |
+| 真实 3D-FRONT 单场景数据 smoke test | 14 条有效样本 |
 | 旧绝对运行路径扫描 | 已清理 |
 | F 盘模型与 checkpoint 可见性 | 通过直接路径验证 |
 
@@ -205,6 +274,14 @@ python -m pytest \
 conda activate simgen
 cd /mnt/e/project/HAP/sage
 PYTHONPATH=server python -m unittest server.tests.test_hap_placement -v
+
+conda activate scenerevis
+cd /mnt/e/project/HAP
+python -m pytest -q \
+  hap/tests/test_data_generation_trajectory.py \
+  hap/tests/test_hap100k_geometry.py \
+  hap/tests/test_hap100k_pipeline_smoke.py
+python hap/tests/run_generation_checks.py
 ```
 
 `simgen` 当前未安装 pytest，因此 SAGE 侧使用标准库 `unittest` 运行，不影响
@@ -214,8 +291,9 @@ PYTHONPATH=server python -m unittest server.tests.test_hap_placement -v
 
 1. 本次验证没有重新启动 Windows Isaac Sim 跑完整新目录端到端生成；代码
    合约与启动路径已验证，建议交付后用第 5 节命令完成一次最终 smoke run。
-2. HAP 中仍保留 SceneReVis 历史训练、baseline 与论文实验代码，用于结果
-   复现；它们不属于 SAGE + HAP 默认执行链路。
+2. 当前训练数据入口为 HAP-100K v2 两阶段流水线，配置和 metadata schema 以
+   `hap/script/pretreatment/config.yaml` 与 `report/dataset_generation_pipeline.md`
+   为准。
 3. 当前默认后端是 Isaac Sim。模块边界仍由 HAP tool request/result 与 physics
    backend 契约隔离，后续接入 MuJoCo、Bullet 或其他下游仿真器时，不需要
    修改 HAP 热力图模型和 SAGE Agent 主流程。
@@ -224,6 +302,10 @@ PYTHONPATH=server python -m unittest server.tests.test_hap_placement -v
 
 一次完整运行满足以下条件即可视为验收通过：
 
+- HAP-100K `manifest.json` 记录三类支撑、透视相机和米制 GT 配置；
+- Phase 1 样本同时包含 before/after/object、heatmap、valid mask 和 pending metadata；
+- 每条数据的锚点无遮挡、相机夹角与关系实例可见性验证通过；
+- Phase 2 指令覆盖结构化支撑和空间关系；
 - Windows 只存在一个 HAP-Sim/Isaac Sim 主进程；
 - SAGE 生成有效 `layout_id`；
 - `result.json` 中放置后端为 `hap`；
