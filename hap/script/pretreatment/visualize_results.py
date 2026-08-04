@@ -286,9 +286,9 @@ class Qwen3VLCoordinateBaseline:
             raise ValueError("Sample has no scene_name; cannot build SceneReVis prompt")
 
         source_scene = self._load_scene(scene_name)
-        removed = sample.get("removed_object", {})
-        removed_idx = removed.get("instance_id")
-        removed_jid = removed.get("jid")
+        target_metadata = sample.get("target", {})
+        removed_idx = target_metadata.get("instance_id")
+        removed_jid = target_metadata.get("jid")
         bounds_bottom = source_scene.get("bounds_bottom", [])
 
         objects = source_scene.get("objects", [])
@@ -308,7 +308,12 @@ class Qwen3VLCoordinateBaseline:
                 )
             )
 
-        target_object = self._clean_scene_object(removed)
+        target_object = self._clean_scene_object({
+            "jid": target_metadata.get("jid"),
+            "desc": target_metadata.get("category"),
+            "rot": target_metadata.get("rotation_xyzw"),
+            "size": target_metadata.get("size_xyz"),
+        })
         target_object.pop("pos", None)
         target_object.pop("gt_pixel_center", None)
         target_object.pop("gt_center_source", None)
@@ -514,7 +519,7 @@ class Qwen3VLCoordinateBaseline:
 
         self._load_model()
         current_scene = self._build_current_scene(sample, room_img.size)
-        prompt = self._build_prompt(sample["object_desc"], room_img.size, current_scene)
+        prompt = self._build_prompt(sample["text"]["instruction"], room_img.size, current_scene)
         response = self._generate(room_img, object_img, prompt)
         coord = self._parse_coordinate(response or "", room_img.size) if response else None
 
@@ -683,12 +688,12 @@ def visualize_sample(
     [2,3] Predicted placement overlay
     [2,4] Pred vs GT comparison (line shows distance)
     """
-    scene_dir = data_dir / sample["scene_dir"]
+    scene_dir = data_dir
 
-    # Load images
-    room_path = scene_dir / sample["plane_image_path"]
-    object_path = scene_dir / sample["object_image_path"]
-    mask_path = scene_dir / sample["mask_path"]
+    # Load HAP-100K v2 images
+    room_path = scene_dir / sample["paths"]["before_rgb"]
+    object_path = scene_dir / sample["paths"]["object_rgb"]
+    mask_path = scene_dir / sample["paths"]["heatmap"]
 
     room_img = Image.open(room_path).convert("RGB")
     object_img = Image.open(object_path).convert("RGB")
@@ -696,12 +701,8 @@ def visualize_sample(
     if legacy_flip_gt_z:
         mask_img = mask_img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
 
-    # Load original scene image if available
-    original_img = None
-    if "original_image_path" in sample:
-        original_path = scene_dir / sample["original_image_path"]
-        if original_path.exists():
-            original_img = Image.open(original_path).convert("RGB")
+    original_path = scene_dir / sample["paths"]["after_rgb"]
+    original_img = Image.open(original_path).convert("RGB")
 
     # Preprocess room/object separately so DINOv2 room encoders use their own normalization.
     room_tensor = model.preprocess_room_image(room_img).unsqueeze(0).to(device)
@@ -713,7 +714,7 @@ def visualize_sample(
     with torch.no_grad():
         pred_heatmap = model.forward_tensor(
             room_image=room_tensor,
-            object_desc=sample["object_desc"],
+            object_desc=sample["text"]["instruction"],
             object_image=object_tensor,
         )
 
@@ -736,7 +737,7 @@ def visualize_sample(
     dist = point_distance(pred_peak, gt_peak)
 
     # Overlay panels use the room image as the coordinate system. The heatmaps are
-    # 256x256, while the rendered top-view image is usually 1024x1024.
+    # The heatmap and the newly generated top-view image are both 256x256.
     gt_heatmap_overlay = resize_heatmap_for_overlay(gt_heatmap, room_img.size)
     pred_heatmap_overlay = resize_heatmap_for_overlay(pred_heatmap, room_img.size)
     gt_peak_overlay = scale_peak_to_image(gt_peak, gt_heatmap.shape, room_img.size)
@@ -751,7 +752,7 @@ def visualize_sample(
             cache_key = (
                 f"scenerevis_current_scene_v1_mt{qwen3_baseline.max_tokens}_"
                 f"{sample.get('sample_id', '')}_{sample.get('text_source', '')}_"
-                f"{sample.get('object_desc', '')[:80]}"
+                f"{sample['text']['instruction'][:80]}"
             )
             qwen_peak_overlay, qwen_response, _ = qwen3_baseline.predict(
                 room_img=room_img,
@@ -768,7 +769,7 @@ def visualize_sample(
     # Build title: text source, object description, peak distance.
     # Keep the long scene/sample id out of the figure title for readability.
     text_source = sample.get("text_source", "unknown")
-    title_line1 = safe_plot_text(f'({text_source}) {sample["object_desc"]}')
+    title_line1 = safe_plot_text(f'({text_source}) {sample["text"]["instruction"]}')
     qwen_title = f" | Qwen3-VL: {qwen_dist:.1f}px" if qwen_dist is not None else ""
     title_line2 = f'Peak Distance: {dist:.1f}px{qwen_title} | Pred: {pred_peak} | GT: {gt_peak}'
 
@@ -889,6 +890,8 @@ def main():
     parser.add_argument("--num_samples", type=int, default=10, help="Number of samples to visualize")
     parser.add_argument("--output_dir", type=str, default="visualizations", help="Output directory")
     parser.add_argument("--image_size", type=int, default=384, help="Image resolution")
+    parser.add_argument("--heatmap_res", type=int, default=None,
+                        help="Heatmap output resolution; defaults to checkpoint value or 512")
     parser.add_argument("--room_encoder", type=str, default=None, choices=["siglip", "dinov2"],
                         help="Room/top-view encoder used by the checkpoint")
     parser.add_argument("--dino_model", type=str, default=None,
@@ -944,9 +947,13 @@ def main():
 
     # Load data
     data_dir = Path(args.data_dir)
-    json_path = data_dir / args.split / f"{args.split}.json"
+    split_dir = data_dir / args.split
+    json_path = split_dir / "metadata.jsonl"
     with open(json_path, 'r', encoding='utf-8') as f:
-        samples = json.load(f)
+        samples = [
+            record for record in (json.loads(line) for line in f if line.strip())
+            if record.get("generation_status") == "complete"
+        ]
     logging.info(f"Loaded {len(samples)} samples from {json_path}")
 
     # Select samples (uniform sampling)
@@ -974,6 +981,7 @@ def main():
         or checkpoint_args.get("image_size")
         or args.image_size
     )
+    heatmap_res = args.heatmap_res or int(checkpoint_args.get("heatmap_res", 512))
     logging.info(
         "Heatmap model config: room_encoder=%s, dino_model=%s, hidden_dim=%s, "
         "decoder_layers=%s, num_heads=%s, mlp_ratio=%s, decoder_dropout=%s, "
@@ -991,7 +999,7 @@ def main():
 
     # Load model
     model = PlacementHeatmap(
-        heatmap_res=256,
+        heatmap_res=heatmap_res,
         room_encoder=room_encoder,
         dino_model=dino_model,
         hidden_dim=hidden_dim,
@@ -1037,11 +1045,11 @@ def main():
     for i, sample in enumerate(selected_samples):
         output_path = output_dir / f"sample_{i:03d}_{sample['sample_id']}.png"
         comparison_output_path = output_dir / f"sample_{i:03d}_{sample['sample_id']}_three_way.png"
-        logging.info(f"[{i+1}/{len(selected_samples)}] {sample['object_desc']}")
+        logging.info(f"[{i+1}/{len(selected_samples)}] {sample['text']['instruction']}")
         dist, qwen_dist = visualize_sample(
             model,
             sample,
-            data_dir,
+            split_dir,
             device,
             output_path,
             args.image_size,

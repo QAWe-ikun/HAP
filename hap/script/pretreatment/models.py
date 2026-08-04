@@ -13,6 +13,7 @@ class ObjectInfo:
     geom_name: str
     jid: str
     model_id: str
+    asset_relative_path: str
     desc: str
     pos: List[float]
     rot: List[float]

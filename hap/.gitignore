@@ -91,6 +91,12 @@ project_page/
 # Claude
 CLAUDE.md
 docs/
+!/docs/
+/docs/*
+!/docs/heatmap_implementation.md
+!/docs/heatmap_placement_system.md
+!/docs/hap_place_paper_draft.md
+!/docs/hap_place_poster_prompt.md
 
 # Checkpoint
 checkpoints/

@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hap.local/schemas/hap-baseline-input.schema.json",
+  "title": "HAP baseline input",
+  "type": "object",
+  "required": ["sample_id", "track", "instruction", "target", "scene"],
+  "properties": {
+    "sample_id": {"type": "string", "minLength": 1},
+    "track": {
+      "type": "string",
+      "enum": ["removed_object", "zero_to_complete", "native"]
+    },
+    "instruction": {"type": "string", "minLength": 1},
+    "structured_constraints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["relation", "subject"],
+        "properties": {
+          "relation": {"type": "string"},
+          "subject": {"type": "string"},
+          "object": {"type": ["string", "null"]},
+          "parameters": {"type": "object"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "target": {
+      "type": "object",
+      "required": ["object_id", "mesh_path"],
+      "properties": {
+        "object_id": {"type": "string"},
+        "mesh_path": {"type": "string"},
+        "reference_image_path": {"type": ["string", "null"]},
+        "point_cloud_path": {"type": ["string", "null"]},
+        "scale_xyz": {
+          "type": "array",
+          "items": {"type": "number"},
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "additionalProperties": true
+    },
+    "scene": {
+      "type": "object",
+      "required": ["scene_id"],
+      "properties": {
+        "scene_id": {"type": "string"},
+        "scene_json_path": {"type": ["string", "null"]},
+        "rgb_path": {"type": ["string", "null"]},
+        "depth_path": {"type": ["string", "null"]},
+        "point_cloud_path": {"type": ["string", "null"]},
+        "camera_path": {"type": ["string", "null"]},
+        "fixed_object_ids": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

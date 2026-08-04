@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from script.pretreatment.create_isaac_smoke_fixture import BOX_FACES, _box_vertices
 from script.pretreatment.run_isaac_batch import _merge_physics
 from script.pretreatment.run_isaac_settle import (
     ISAAC_TO_PROJECT_4,
@@ -26,6 +27,15 @@ def _manifest_thresholds():
         "tilt_threshold_degrees": 15.0,
         "max_horizontal_displacement": 0.1,
     }
+
+
+def test_isaac_smoke_fixture_box_faces_point_outward():
+    vertices = _box_vertices((-1.0, -0.1, -1.0), (1.0, 0.0, 1.0))
+    center = vertices.mean(axis=0)
+    for face in BOX_FACES:
+        triangle = vertices[face]
+        normal = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
+        assert np.dot(normal, triangle.mean(axis=0) - center) > 0.0
 
 
 def test_contact_report_separation_and_bottom_support_metrics():

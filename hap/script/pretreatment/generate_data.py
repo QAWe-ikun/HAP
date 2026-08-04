@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""
-SceneReVis 热力图训练数据生成 CLI
+"""HAP-100K v2 two-phase dataset generation CLI.
 
 使用流程:
-  # Phase 1: 渲染所有场景 (CPU, 不需要 GPU)
+  # Phase 1: geometry, perspective rendering, projected heatmap, instruction_spec
   python generate_data.py --config config.yaml --phase 1
 
-  # Phase 2: 批量 VLM 描述生成 (需要 GPU)
+  # Phase 2: Qwen multimodal API structured verbalization
   python generate_data.py --config config.yaml --phase 2
 
   # 或一次性跑完两阶段
@@ -31,7 +30,7 @@ def load_config(config_path: str) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="SceneReVis 热力图训练数据生成"
+        description="HAP-100K v2 dataset generation"
     )
     parser.add_argument(
         "--config", type=str, required=True,
@@ -95,15 +94,15 @@ def main():
     if args.max_scenes:
         config.setdefault("generation", {})["max_scenes"] = args.max_scenes
 
-    # 验证路径
+    # Phase 1 requires local scene and asset inputs.
     data_config = config.get("data", {})
     scene_dir = Path(data_config.get("scene_dir", ""))
     model_dir = Path(data_config.get("model_dir", ""))
 
-    if not scene_dir.exists():
+    if args.phase in {"1", "all"} and not scene_dir.exists():
         print(f"错误: 场景目录不存在: {scene_dir}")
         sys.exit(1)
-    if not model_dir.exists():
+    if args.phase in {"1", "all"} and not model_dir.exists():
         print(f"错误: 模型目录不存在: {model_dir}")
         sys.exit(1)
 

@@ -878,7 +878,7 @@ class PlacementHeatmap(nn.Module):
     def __init__(
         self,
         siglip_model: str = None,
-        heatmap_res: int = 256,
+        heatmap_res: int = 512,
         room_encoder: str = "siglip",
         dino_model: str = None,
         hidden_dim: int = 256,

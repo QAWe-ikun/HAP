@@ -76,9 +76,9 @@ def _load_current_scene(
     with open(scene_path, "r", encoding="utf-8") as handle:
         source = json.load(handle)
 
-    removed = sample.get("removed_object", {})
-    removed_index = removed.get("instance_id")
-    removed_jid = removed.get("jid")
+    target = sample.get("target", {})
+    removed_index = target.get("instance_id")
+    removed_jid = target.get("jid")
     kept = []
     for index, obj in enumerate(_extract_objects(source)):
         is_target = index == removed_index if isinstance(removed_index, int) else obj.get("jid") == removed_jid
@@ -96,7 +96,7 @@ def _load_current_scene(
 
 def _build_prompt(sample: Mapping[str, Any], current_scene: Mapping[str, Any]) -> str:
     scene_json = json.dumps(current_scene, ensure_ascii=False, indent=2)
-    description = str(sample.get("object_desc", ""))
+    description = str(sample["text"]["instruction"])
     return (
         "### Role and Core Directive\n\n"
         "You are the SceneReVis indoor-scene editing model. Analyze the removed-scene image, "
@@ -301,9 +301,12 @@ def main() -> None:
         raise ValueError("--batch_size must be positive")
     data_dir = Path(args.data_dir)
     scene_json_dir = Path(args.scene_json_dir)
-    split_json = data_dir / args.split / f"{args.split}.json"
+    split_json = data_dir / args.split / "metadata.jsonl"
     with open(split_json, "r", encoding="utf-8") as handle:
-        samples = json.load(handle)
+        samples = [
+            record for record in (json.loads(line) for line in handle if line.strip())
+            if record.get("generation_status") == "complete"
+        ]
     if args.sample_id:
         selected_ids = set(args.sample_id)
         samples = [sample for sample in samples if sample.get("sample_id") in selected_ids]
@@ -331,7 +334,7 @@ def main() -> None:
         batch_samples = pending[start:start + args.batch_size]
         batch_items = []
         for sample in batch_samples:
-            sample_dir = data_dir / sample["scene_dir"]
+            sample_dir = data_dir / str(sample["split"])
             current_scene = _load_current_scene(scene_json_dir, sample)
             prompt = _build_prompt(sample, current_scene)
             batch_items.append(
@@ -339,8 +342,8 @@ def main() -> None:
                     "sample": sample,
                     "current_scene": current_scene,
                     "prompt": prompt,
-                    "room_image": Image.open(sample_dir / sample["plane_image_path"]).convert("RGB"),
-                    "object_image": Image.open(sample_dir / sample["object_image_path"]).convert("RGB"),
+                    "room_image": Image.open(sample_dir / sample["paths"]["before_rgb"]).convert("RGB"),
+                    "object_image": Image.open(sample_dir / sample["paths"]["object_rgb"]).convert("RGB"),
                 }
             )
         responses = generator.generate_batch(batch_items)

@@ -71,7 +71,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--allow_metadata_pose",
         action="store_true",
-        help="Debug only: use removed_object rotation/size when SceneReVis pose is missing",
+        help="Use target rotation/size metadata when SceneReVis pose is missing",
     )
     parser.add_argument("--output_json", required=True, help="Single pipeline result JSON")
     parser.add_argument("--camera_json", default=None, help="Optional calibrated camera JSON")
@@ -123,7 +123,7 @@ def _load_heatmap_model(checkpoint_path: Path, device: torch.device) -> Tuple[Pl
     room_image_size = config.get("room_image_size")
     object_image_size = config.get("object_image_size", image_size)
     model = PlacementHeatmap(
-        heatmap_res=256,
+        heatmap_res=int(config.get("heatmap_res", 512)),
         room_encoder=room_encoder,
         dino_model=config.get("dino_model"),
         hidden_dim=int(config.get("hidden_dim", 256)),
@@ -206,9 +206,9 @@ def _add_room_walls(
 
 
 def _metadata_pose(sample: Mapping[str, Any]) -> Optional[SceneReVisPose]:
-    removed = sample.get("removed_object", {})
-    rotation = removed.get("rot")
-    size = removed.get("size")
+    target = sample.get("target", {})
+    rotation = target.get("rotation_xyzw")
+    size = target.get("size_xyz")
     if not isinstance(rotation, list) or len(rotation) != 4:
         return None
     if not isinstance(size, list) or len(size) != 3:
@@ -243,13 +243,17 @@ def _camera_for_sample(
         data = data.get(sample_id, data.get(scene_name))
     if data is None:
         raise SampleFailure("missing_camera", f"No camera calibration for {sample_id}")
+    if "width" in data:
+        data = dict(data)
+        data["image_width"] = data.pop("width")
+        data["image_height"] = data.pop("height")
     return CameraModel.from_dict(data)
 
 
 def _find_target(objects: Sequence[Any], sample: Mapping[str, Any]) -> Any:
-    removed = sample.get("removed_object", {})
-    instance_id = removed.get("instance_id")
-    jid = removed.get("jid")
+    target = sample.get("target", {})
+    instance_id = target.get("instance_id")
+    jid = target.get("jid")
     if isinstance(instance_id, int):
         for obj in objects:
             if obj.instance_id == instance_id:
@@ -379,9 +383,9 @@ def _process_sample(
         )
 
     data_root = Path(args.data_dir)
-    sample_dir = data_root / sample["scene_dir"]
-    room_path = sample_dir / sample["plane_image_path"]
-    object_path = sample_dir / sample["object_image_path"]
+    sample_dir = data_root / str(sample["split"])
+    room_path = sample_dir / sample["paths"]["before_rgb"]
+    object_path = sample_dir / sample["paths"]["object_rgb"]
     if not room_path.exists() or not object_path.exists():
         raise SampleFailure("missing_input_image", f"Missing room or target image for {sample_id}")
 
@@ -390,7 +394,7 @@ def _process_sample(
         model=model,
         room_path=room_path,
         object_path=object_path,
-        description=str(sample.get("object_desc", "")),
+        description=str(sample["text"]["instruction"]),
         device=device,
     )
     heatmap_seconds = time.perf_counter() - heatmap_started
@@ -434,7 +438,7 @@ def _process_sample(
     scene_mesh = concatenate_scene_mesh(scene)
     projector = FirstHitProjector(scene_mesh=scene_mesh, occupancy=occupancy)
     camera = _camera_for_sample(
-        camera_config=camera_config,
+        camera_config=camera_config or sample.get("camera"),
         scene_name=scene_name,
         sample_id=sample_id,
         bounds_bottom=bounds_bottom,
@@ -483,7 +487,7 @@ def _process_sample(
         final_transform = np.asarray(physics["final_transform_original_to_world"], dtype=np.float64)
         pose_stage = "settled"
     decomposed_pose = decompose_transform(final_transform)
-    removed = sample.get("removed_object", {})
+    target_metadata = sample.get("target", {})
     simulator_record = {
         "source_scene": scene_name,
         "sample_id": sample_id,
@@ -491,8 +495,8 @@ def _process_sample(
         "sim_ready": sim_ready,
         "target_object": {
             "asset_id": target.model_id,
-            "source_jid": removed.get("jid", target.jid),
-            "desc": removed.get("desc", target.desc),
+            "source_jid": target_metadata.get("jid", target.jid),
+            "desc": target_metadata.get("category", target.desc),
             "position_xyz": decomposed_pose["position_xyz"],
             "rotation_xyzw": decomposed_pose["rotation_xyzw"],
             "scale_xyz": decomposed_pose["scale_xyz"],
@@ -565,9 +569,12 @@ def main() -> None:
     work_dir = output_path.parent / f".{output_path.stem}_work"
     work_dir.mkdir(parents=True, exist_ok=True)
     data_dir = Path(args.data_dir)
-    split_json = data_dir / args.split / f"{args.split}.json"
+    split_json = data_dir / args.split / "metadata.jsonl"
     with open(split_json, "r", encoding="utf-8") as handle:
-        samples = json.load(handle)
+        samples = [
+            record for record in (json.loads(line) for line in handle if line.strip())
+            if record.get("generation_status") == "complete"
+        ]
     if args.sample_id:
         selected = set(args.sample_id)
         samples = [sample for sample in samples if sample.get("sample_id") in selected]

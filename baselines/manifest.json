@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "methods": [
+    {
+      "id": "placeit3d",
+      "name": "PlaceIt3D",
+      "tier": "primary",
+      "task": "language_guided_3d_object_placement",
+      "repository": "https://github.com/nianticlabs/placeit3d.git",
+      "paper": "https://arxiv.org/abs/2505.05288",
+      "local_path": "upstreams/placeit3d",
+      "integration": "native_and_hap_adapter",
+      "notes": "Closest task match; predicts valid location, anchor, and rotation masks."
+    },
+    {
+      "id": "robopoint",
+      "name": "RoboPoint",
+      "tier": "primary",
+      "task": "language_conditioned_image_keypoint_affordance",
+      "repository": "https://github.com/wentaoyuan/RoboPoint.git",
+      "paper": "https://arxiv.org/abs/2406.10721",
+      "local_path": "upstreams/robopoint",
+      "integration": "native_and_hap_adapter",
+      "notes": "Use as an image-space semantic/free-space baseline; apply the common HAP geometric executor afterwards."
+    },
+    {
+      "id": "anyplace",
+      "name": "AnyPlace",
+      "tier": "primary",
+      "task": "generalized_local_6d_object_placement",
+      "repository": "https://github.com/ac-rad/anyplace.git",
+      "paper": "https://arxiv.org/abs/2502.04531",
+      "local_path": "upstreams/anyplace",
+      "integration": "native_and_hap_adapter",
+      "notes": "Strong geometry and placement-mode baseline; semantic proposal and local-pose stages should be reported separately."
+    },
+    {
+      "id": "layoutvlm",
+      "name": "LayoutVLM",
+      "tier": "primary",
+      "task": "open_universe_3d_layout_optimization",
+      "repository": "https://github.com/sunfanyunn/LayoutVLM.git",
+      "paper": "https://arxiv.org/abs/2412.02193",
+      "local_path": "upstreams/layoutvlm",
+      "integration": "native_full_scene_and_adapted_single_object",
+      "notes": "Freeze non-target poses for the HAP track and label the result LayoutVLM-adapted."
+    },
+    {
+      "id": "metaspatial",
+      "name": "MetaSpatial",
+      "tier": "primary",
+      "task": "rl_based_3d_spatial_layout_reasoning",
+      "repository": "https://github.com/PzySeere/MetaSpatial.git",
+      "paper": "https://arxiv.org/abs/2503.18470",
+      "local_path": "upstreams/metaspatial",
+      "integration": "native_and_reward_ablation_reference",
+      "notes": "Important RL comparison for HAP coverage-GRPO and physics-aware rewards."
+    },
+    {
+      "id": "sage",
+      "name": "SAGE",
+      "tier": "system",
+      "task": "agentic_simulation_ready_scene_and_action_generation",
+      "repository": "https://github.com/NVlabs/sage.git",
+      "paper": "https://arxiv.org/abs/2602.10116",
+      "local_path": "upstreams/sage",
+      "integration": "official_native_and_separate_hap_hybrid",
+      "notes": "Run the pinned official tree as the native baseline. The modified in-tree sage/ implementation is SAGE+HAP and must be reported as an ours/hybrid system, not as native SAGE."
+    },
+    {
+      "id": "scenesmith",
+      "name": "SceneSmith",
+      "tier": "system",
+      "task": "agentic_simulation_ready_scene_generation",
+      "repository": "https://github.com/nepfaff/scenesmith.git",
+      "paper": "https://arxiv.org/abs/2602.09153",
+      "local_path": "upstreams/scenesmith",
+      "integration": "native_full_scene",
+      "notes": "Full paper-quality reproduction requires large gated assets, OpenAI API access, and approximately 45 GB aggregate GPU memory."
+    },
+    {
+      "id": "holodeck",
+      "name": "Holodeck",
+      "tier": "system",
+      "task": "language_guided_simulation_ready_full_scene_generation",
+      "repository": "https://github.com/allenai/Holodeck.git",
+      "paper": "https://arxiv.org/abs/2312.09067",
+      "local_path": "upstreams/holodeck",
+      "integration": "official_native_full_scene",
+      "notes": "Run the pinned official generator with its released Objathor 2023_09_23 assets and load the resulting house JSON in AI2-THOR."
+    },
+    {
+      "id": "optiscene",
+      "name": "OptiScene",
+      "tier": "candidate",
+      "task": "llm_full_scene_layout_and_editing",
+      "repository": null,
+      "paper": "https://arxiv.org/abs/2506.07570",
+      "local_path": null,
+      "integration": "blocked_on_verified_artifacts",
+      "notes": "Do not claim an official reproduction until the released repository, checkpoint, and 3D-SynthPlace artifacts are verified."
+    }
+  ]
+}

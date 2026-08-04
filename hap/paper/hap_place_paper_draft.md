@@ -169,11 +169,19 @@ The two-way decoder lets target object and text tokens query the scene layout wh
 
 ### 4.3 Heatmap Supervision
 
-For each training sample, the ground-truth object center is projected from 3D world coordinates into the calibrated observation image. A Gaussian target heatmap is generated around the projected center:
+For each training sample, we define the ground-truth placement anchor on its metric 3D support plane. Let $(s_0,t_0)$ be the anchor in an orthonormal support-plane basis and let $r_m(s,t)$ denote metric planar distance. We use a $1.0$ m cutoff radius and a three-standard-deviation truncation, giving $R_m=1.0$ m and $\sigma_m\approx0.3333$ m:
 
 $$
-Y(u,v)=\exp\!\left(-\frac{\lVert[u,v]-u_{\mathrm{gt}}\rVert_2^2}{2\sigma^2}\right).
+G(s,t)=
+\begin{cases}
+\exp\!\left(-\frac{r_m(s,t)^2}{2\sigma_m^2}\right), & r_m(s,t)\le R_m,\\
+0, & r_m(s,t)>R_m.
+\end{cases}
 $$
+
+Each pixel ray is intersected with the resolved plane, and the metric Gaussian is sampled at that intersection. We multiply it by a fixed-rotation collision mask containing room-containment and SAT obstacle checks, and by the depth first-hit visibility mask. Support-parser predicates such as support containment, support contact, and relation-specific motion rules gate candidate generation but are not rasterized into the heatmap. In particular, the projected target anchor is accepted only when its scene first-hit depth agrees with the anchor depth within the visibility tolerance, so anchors occluded by other objects are excluded. The resulting camera-aligned supervision is stored at $512\times512$ resolution.
+
+The training camera uses a deterministic close-range crop. Its focus is offset from the mean candidate anchor by a scene-scale random displacement, so the target is not forced to the image center. Camera distance is chosen as the farthest distance for which at least one opposite pair of floor-level vertices from the room's world-coordinate AABB projects beyond the image at both endpoints with a 2% image-size safety margin, while the projected 3D room AABB retains an overall coverage ratio of at least $1.15$.
 
 The model is trained with weighted binary cross entropy:
 

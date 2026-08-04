@@ -1,57 +1,87 @@
-# SceneReVis 热力图训练数据生成配置
+# HAP-100K v2 production configuration
 
 data:
-  # 场景 JSON 目录 (SceneReVis 推理输出或 3D-FUTURE 场景)
   scene_dir: "/mnt/d/3D-Dataset/dataset-ssr3dfront/scenes"
-  # 3D-FUTURE 模型文件目录
   model_dir: "/mnt/d/3D-Dataset/3D-FUTURE-model"
-  # 输出目录
-  output_dir: "/mnt/f/scenerevis/output/heatmap_data"
+  output_dir: "/mnt/f/3D_Datasets/HAP-100K"
 
 generation:
-  # 图像分辨率 (正方形)
-  image_size: 1024
-  # 高斯热力图 sigma (像素)
-  heatmap_sigma: 15.0
-  # 每个场景最多处理的物体数
+  scene_image_size: 512
+  object_image_size: 384
+  heatmap_size: 512
+  seed: 42
   max_object_nums: 5
-  # 逐步场景补全：先同时移除多个物体，再按顺序逐个恢复
-  trajectory:
-    enabled: true
-    min_removed_objects: 2
-    # 大件家具优先，较接近从房间骨架到完整陈设的创建顺序
-    order: "footprint_desc"
-  # 数据集划分比例
+  min_scene_objects: 2
+  min_remaining_objects: 2
+  target_samples:
+    train: 80000
+    val: 10000
+    test: 10000
+  phase1_reserve_factor: 1.10
   split_ratio:
     train: 0.8
     val: 0.1
     test: 0.1
-  # 是否使用物体尺寸自适应 sigma
-  adaptive_sigma: false
-  # 随机种子
-  seed: 42
-  # Phase 1 保存 split JSON 时是否追加旧数据；重新生成训练集时应保持 false
-  append_metadata: false
-  # 文本增强配置
-  text:
-    use_summary: true          # 使用 model_info_3dfuture_assets.json 中的 summary
-    use_prompts: true          # 使用 model_info_3dfuture_assets_prompts.json 中的多变体
-    use_simple_descs: true     # 使用 model_info_3dfuture_assets_simple_descs.json
-    augmentation_prob: 0.5     # 文本增强概率 (随机选择不同描述)
-  # VLM 描述生成配置（OpenAI-compatible Qwen multimodal API）
+
+  trajectory:
+    min_removed_objects: 2
+    order: "support_dag_footprint_desc"
+
+  support:
+    room_height: 2.8
+    contact_tolerance: 0.08
+    ceiling_contact_tolerance: 0.08
+    wall_distance: 0.25
+
+  geometry:
+    collision_check: "conservative_sat"
+    collision_clearance: 0.005
+
+  augmentation:
+    object_rotation: "fixed"
+    translations_per_object: 8
+    max_attempts: 320
+    min_translation_m: 0.25
+    min_pair_distance_m: 0.25
+
+  camera:
+    projection: "perspective"
+    variants_per_pose: 2
+    position_mode: "candidate_focus_large_orbit"
+    min_view_angle_degrees: 60.0
+    failure_budget_multiplier: 2.0
+    room_bbox_coverage_ratio: 1.15
+    focus_jitter_ratio: 0.05
+    room_diagonal_margin_ratio: 0.02
+    vertical_fov_degrees: 55.0
+    yaw_jitter_degrees: [-8.0, 8.0]
+    pitch_jitter_degrees: [-5.0, 5.0]
+    roll_jitter_degrees: [-2.0, 2.0]
+    zoom_jitter: [0.9, 1.1]
+
+  heatmap:
+    source: "projected_3d_support_plane"
+    radius_m: 1.0
+    truncate_sigma: 3.0
+    validity_grid_size: 64
+    visibility_tolerance_m: 0.08
+
+  relations:
+    near_distance_m: 1.5
+    max_relations: 2
+    min_visible_pixels: 64
+
   vlm:
-    enabled: true
-    backend: "api"             # api / vllm / transformers
-    # 固定到支持图像输入的 Max 快照，避免 qwen3.7-max 文本端点差异
+    backend: "api"
     api_model: "qwen3.7-max-2026-06-08"
-    api_base_url: ""           # 留空时读取 API_URL_QWEN
+    api_base_url: ""
     api_key_env: "DASHSCOPE_API_KEY"
-    env_file: "/mnt/e/project/HAP/sage/.env"
-    api_workers: 8              # 并发请求数，遇到限流时减小
+    env_file: "/mnt/e/project/SAGE/.env"
+    api_workers: 8
     api_timeout: 120
     api_max_retries: 5
-    api_image_size: 768         # 仅影响 API 上传，不改变训练图片
+    api_image_size: 768
     enable_thinking: false
-    max_tokens: 128
+    max_tokens: 256
     temperature: 0.2
     cache_enabled: true

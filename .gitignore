@@ -14,6 +14,12 @@ sage/client/key.json
 **/tmp/
 **/temp/
 
+# External baseline working trees and large artifacts
+baselines/upstreams/
+baselines/data/
+baselines/checkpoints/
+baselines/outputs/
+
 # Model weights and training checkpoints
 hap/ckpt/
 hap/checkpoints/
@@ -30,3 +36,6 @@ Thumbs.db
 
 # Agent
 .agents/
+
+# ruff
+.ruff_cache/

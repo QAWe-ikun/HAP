@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 class OrthoRenderer:
     """正交投影场景渲染器"""
 
-    def __init__(self, image_size: int = 1024):
+    def __init__(self, image_size: int = 256):
         self.image_size = image_size
 
     @staticmethod

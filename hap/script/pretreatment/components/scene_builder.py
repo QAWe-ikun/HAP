@@ -109,8 +109,11 @@ class SceneBuilder:
             bounds_bottom_arr = np.array(bounds_bottom)
             floor_v = bounds_bottom_arr
             floor_f = self.triangulate_polygon(len(bounds_bottom))
+            floor_mesh = trimesh.Trimesh(vertices=floor_v, faces=floor_f, process=False)
+            if len(floor_mesh.face_normals) and float(floor_mesh.face_normals[:, 1].mean()) < 0:
+                floor_mesh.faces = floor_mesh.faces[:, ::-1]
             scene.add_geometry(
-                trimesh.Trimesh(vertices=floor_v, faces=floor_f, process=False),
+                floor_mesh,
                 geom_name="floor"
             )
 
@@ -158,6 +161,7 @@ class SceneBuilder:
                 geom_name=geom_name,
                 jid=jid,
                 model_id=model_id,
+                asset_relative_path=str(model_path.relative_to(self.model_dir)),
                 desc=desc,
                 pos=pos,
                 rot=rot,

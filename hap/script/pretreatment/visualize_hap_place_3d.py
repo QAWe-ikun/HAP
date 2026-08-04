@@ -117,14 +117,16 @@ def _lookup_gt_position(payload: Mapping[str, Any], result: Mapping[str, Any]) -
     split = config.get("split")
     if not data_dir or not split:
         return None
-    split_path = Path(data_dir) / str(split) / f"{split}.json"
+    split_path = Path(data_dir) / str(split) / "metadata.jsonl"
     if not split_path.exists():
         return None
     sample_id = str(result.get("sample_id"))
-    for sample in _load_json(split_path):
+    with open(split_path, "r", encoding="utf-8") as handle:
+        samples = [json.loads(line) for line in handle if line.strip()]
+    for sample in samples:
         if str(sample.get("sample_id")) != sample_id:
             continue
-        position = sample.get("removed_object", {}).get("pos")
+        position = sample.get("target", {}).get("final_object_origin_xyz")
         if isinstance(position, list) and len(position) == 3:
             return np.asarray(position, dtype=np.float64)
         return None
