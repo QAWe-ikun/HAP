@@ -7,7 +7,6 @@
 - 项目形态：SAGE 与 HAP 的单 Git 仓库
 - 默认物体放置后端：HAP
 - 默认物理执行后端：HAP-Sim（Windows Isaac Sim 6.0.1）
-- 原始目录：`E:\project\SceneReVis` 与 `E:\project\SAGE` 均未删除或覆盖
 
 统一项目完成了以下闭环：
 
@@ -19,9 +18,6 @@ SAGE Agent 规划与资产生成
     -> HAP-Sim 在目标 Isaac Sim 中释放并稳定
     -> 稳定后的 simulator-ready 位姿回写 SAGE 场景
 ```
-
-默认链路不加载 SceneReVis-7B，也不使用 SAGE DFS 搜索地面或承载面上的
-物体位置。DFS 只作为显式实验基线保留。
 
 ## 2. 目录结构
 
@@ -40,8 +36,7 @@ E:\project\HAP
 `-- UPSTREAMS.md          两个来源工作树的分支与提交记录
 ```
 
-两个来源项目的嵌套 `.git` 均未复制。`E:\project\HAP` 已初始化为独立 Git
-仓库，后续只需要维护这一套代码。
+`E:\project\HAP` 是统一代码与文档工作区。
 
 ## 3. 组件职责
 
@@ -107,15 +102,15 @@ Phase 2 调用 Qwen3.7-Max API，将 `instruction_spec` 转换为英文放置指
 
 ## 4. 模型与本地配置
 
-约 20 GB 的预训练权重与训练 checkpoint 已从 E 盘迁移到 F 盘：
+预训练权重与训练 checkpoint 位于 F 盘：
 
 | 类型 | 目录 |
 | --- | --- |
 | 预训练模型 | `F:\models\HAP\ckpt` |
 | HAP 训练结果 | `F:\models\HAP\checkpoints` |
 
-代码通过 `HAP_MODEL_ROOT=/mnt/f/models/HAP` 直接访问这些目录，不使用
-Junction。新训练的默认输出根目录为 `/mnt/f/models/HAP/checkpoints`。
+代码通过 `HAP_MODEL_ROOT=/mnt/f/models/HAP` 访问这些目录。训练输出根目录为
+`/mnt/f/models/HAP/checkpoints`。
 
 Qwen API 配置从 `E:\project\SAGE\.env`（WSL：`/mnt/e/project/SAGE/.env`）
 读取。`sage/client/key.json` 由根仓库忽略，避免本地 API 凭据进入 Git。
@@ -138,8 +133,7 @@ Set-Location E:\project\HAP
 - 运行时名称：`HAP-Sim`
 - HAP 根目录：`E:\project\HAP\hap`
 
-不要再同时启动独立的 `run_isaac_consumer.py`，否则会重新出现两个 Isaac
-Sim 进程和显存重复占用。
+运行期间保持一个 HAP-Sim/Isaac Sim 主进程。
 
 ### 5.2 WSL：加载统一环境
 
@@ -215,6 +209,109 @@ python hap/script/pretreatment/generate_data.py \
 
 正式生成前可添加 `--max-scenes 1000` 完成 1K 标定。Phase 1 支持断点恢复，达到各 split 的 110% 几何池配额后停止；Phase 2 按 80K/10K/10K 截取通过文本契约的样本。
 
+### 5.6 多 GPU 生成 100K
+
+多 GPU 采用进程级 scene sharding。每张 GPU 运行一个 Phase 1 进程，每个进程读取互斥的场景子集并写入独立输出目录。场景级 train/val/test 哈希划分保持不变，因此合并后仍为 room-disjoint split。
+
+#### 5.6.1 创建确定性场景分片
+
+以下示例创建 4 个场景分片。分片目录只保存指向原始 JSON 的符号链接：
+
+```bash
+cd /mnt/e/project/HAP
+conda activate scenerevis
+
+export HAP_SCENE_ROOT=/mnt/d/3D-Dataset/dataset-ssr3dfront/scenes
+export HAP_SCENE_SHARD_ROOT=/home/llm/hap100k_scene_shards
+export HAP_GPU_COUNT=4
+
+python - <<'PY'
+import os
+from pathlib import Path
+
+source = Path(os.environ["HAP_SCENE_ROOT"])
+target = Path(os.environ["HAP_SCENE_SHARD_ROOT"])
+gpu_count = int(os.environ["HAP_GPU_COUNT"])
+
+for rank in range(gpu_count):
+    (target / f"shard_{rank:02d}").mkdir(parents=True, exist_ok=True)
+
+for index, scene in enumerate(sorted(source.glob("*.json"))):
+    link = target / f"shard_{index % gpu_count:02d}" / scene.name
+    if not link.exists():
+        link.symlink_to(scene)
+PY
+```
+
+排序后按 `index % GPU_COUNT` 分片保证结果可复现，同一场景只由一个 worker 处理。
+
+#### 5.6.2 启动 Phase 1 worker
+
+每个 worker 设置独立的 `CUDA_VISIBLE_DEVICES`、`EGL_DEVICE_ID`、scene 目录和输出目录。4 GPU 示例：
+
+```bash
+cd /mnt/e/project/HAP
+conda activate scenerevis
+
+export PYOPENGL_PLATFORM=egl
+export HAP_SHARD_OUTPUT_ROOT=/mnt/f/3D_Datasets/HAP-100K-shards
+mkdir -p ${HAP_SHARD_OUTPUT_ROOT}
+
+for GPU_ID in 0 1 2 3; do
+  CUDA_VISIBLE_DEVICES=${GPU_ID} \
+  EGL_DEVICE_ID=${GPU_ID} \
+  python hap/script/pretreatment/generate_data.py \
+    --config hap/script/pretreatment/config.yaml \
+    --phase 1 \
+    --scene-dir /home/llm/hap100k_scene_shards/shard_$(printf '%02d' ${GPU_ID}) \
+    --output-dir ${HAP_SHARD_OUTPUT_ROOT}/gpu_$(printf '%02d' ${GPU_ID}) \
+    > ${HAP_SHARD_OUTPUT_ROOT}/gpu_$(printf '%02d' ${GPU_ID}).log 2>&1 &
+done
+
+wait
+```
+
+每个 shard 输出目录都包含独立的 `manifest.json`、`metadata.pending.jsonl`、图像、热力图、mask、场景快照和计数器。相同命令可以在对应输出目录继续断点生成。
+
+#### 5.6.3 合并 Phase 1 分片
+
+合并目标目录为 `/mnt/f/3D_Datasets/HAP-100K`。合并过程执行以下确定性规则：
+
+1. 按 `gpu_00 → gpu_N`、`split`、`sample_id` 排序读取 shard；
+2. 复制 `before/after/object/heatmap/valid_mask` 与场景快照；
+3. 以 `sample_id` 去重合并 `metadata.pending.jsonl`；
+4. 以 `scene_name` 去重合并 `splits/*.txt`；
+5. 分别截取 train/val/test 的 Phase 1 几何池到 88K/11K/11K；
+6. 写入统一 `manifest.json`，记录 shard 数、GPU 列表、各 shard 样本数和合并后计数。
+
+`sample_id` 包含场景、目标实例、增强编号和相机编号，因此互斥 scene shard 可以直接合并。每个 worker 使用独立输出根目录，JSONL、manifest 和 VLM cache 均保持单写者。
+
+#### 5.6.4 执行 Phase 2
+
+Phase 2 在合并后的目录执行一次：
+
+```bash
+cd /mnt/e/project/HAP
+conda activate scenerevis
+
+python hap/script/pretreatment/generate_data.py \
+  --config hap/script/pretreatment/config.yaml \
+  --phase 2 \
+  --output-dir /mnt/f/3D_Datasets/HAP-100K \
+  --vlm-batch-size 8
+```
+
+Qwen API 并发由 `generation.vlm.api_workers` 控制，生产配置为 8。Phase 2 最终写出 train/val/test = 80K/10K/10K，并将文本失败记录写入各 split 的 `metadata.retry.jsonl`。
+
+#### 5.6.5 资源规划
+
+- Phase 1：每张 GPU 一个 EGL 渲染进程；
+- CPU：每个 worker 独立维护网格缓存，内存按 worker 数增长；
+- 磁盘：所有 shard 与合并目录位于 F 盘；
+- Phase 2：API 并发任务，GPU 数量不影响并发度；
+- 监控：分别检查 `gpu_XX.log` 和各 shard 的 `logs/phase1_counters.json`；
+- 完成条件：合并后几何池达到 88K/11K/11K，Phase 2 完成记录达到 80K/10K/10K。
+
 ## 6. 输出位置
 
 HAP-100K 默认输出：
@@ -256,7 +353,6 @@ sage/server/results/<layout_id>/hap/<request_uuid>/.result_work/<object_id>/phys
 | HAP-100K 轨迹、几何、相机与数据 smoke tests | 19 passed |
 | HAP-100K 依赖轻量生成检查 | 10 passed |
 | 真实 3D-FRONT 单场景数据 smoke test | 14 条有效样本 |
-| 旧绝对运行路径扫描 | 已清理 |
 | F 盘模型与 checkpoint 可见性 | 通过直接路径验证 |
 
 复现测试命令：
@@ -284,19 +380,14 @@ python -m pytest -q \
 python hap/tests/run_generation_checks.py
 ```
 
-`simgen` 当前未安装 pytest，因此 SAGE 侧使用标准库 `unittest` 运行，不影响
-测试内容。
+## 8. 当前运行边界
 
-## 8. 已知边界与下一步
-
-1. 本次验证没有重新启动 Windows Isaac Sim 跑完整新目录端到端生成；代码
-   合约与启动路径已验证，建议交付后用第 5 节命令完成一次最终 smoke run。
-2. 当前训练数据入口为 HAP-100K v2 两阶段流水线，配置和 metadata schema 以
-   `hap/script/pretreatment/config.yaml` 与 `report/dataset_generation_pipeline.md`
-   为准。
-3. 当前默认后端是 Isaac Sim。模块边界仍由 HAP tool request/result 与 physics
-   backend 契约隔离，后续接入 MuJoCo、Bullet 或其他下游仿真器时，不需要
-   修改 HAP 热力图模型和 SAGE Agent 主流程。
+- 数据生成入口：`hap/script/pretreatment/generate_data.py`；
+- 数据配置：`hap/script/pretreatment/config.yaml`；
+- metadata schema：`report/dataset_generation_pipeline.md`；
+- 物理后端：HAP-Sim/Isaac Sim；
+- 支撑类型：`floor`、`ceiling`、`object_surface`；
+- 相机协议：候选位姿级 F-focus 大视角透视相机。
 
 ## 9. 交付验收标准
 

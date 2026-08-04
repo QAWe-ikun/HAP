@@ -244,9 +244,8 @@ $$
 
 Only this first visible surface is considered. Occluded surfaces are recovered
 through changed observations or active exploration rather than by selecting
-deeper intersections along the same ray. The camera abstraction supports
-calibrated orthographic and perspective rays; current placement training uses
-candidate-focused perspective observations with large orbit-view changes.
+deeper intersections along the same ray. HAP uses calibrated candidate-focused
+perspective observations with large orbit-view changes.
 
 ### 4.5 Conservative Packed Occupancy
 
@@ -397,9 +396,8 @@ The current dataset uses target-focused perspective observations rather than
 arbitrary embodied-agent camera trajectories. Very thin geometry remains
 resolution-dependent under voxelization. Physical results
 depend on collider generation, mass, friction, and timestep configuration in the
-target simulator. Wall-mounted placement is outside the current drop-and-settle
-tool scope. Finally, the current SAGE integration invokes the HAP model process
-per placement batch; a persistent model service is future systems work.
+target simulator. Supported placements use floor, ceiling, or object-surface
+anchors. The SAGE integration invokes the HAP model process per placement batch.
 
 ## 8. Conclusion
 
